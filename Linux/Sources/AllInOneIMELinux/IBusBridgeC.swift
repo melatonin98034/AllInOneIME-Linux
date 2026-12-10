@@ -24,7 +24,7 @@ final class AioimeEngineBox {
     init(callbacks: AioimeCallbacks) {
         client = CBridgeClient(callbacks: callbacks)
         bridge = SessionBridge(client: client)
-        bridge.onWake = { callbacks.wake(callbacks.userdata) }
+        bridge.onWake = { callbacks.wake(callbacks.wakeUserdata) }
         // The clipboard watch lives in this process (it starts once): ⌃V's history records from here.
         LinuxClipboardHistory.sharedRecorder.start()
         // `@open`'s index is made ready off the key's thread, so its first key already has the apps.
@@ -36,6 +36,9 @@ final class AioimeEngineBox {
 /// side and the bridge are both on the engine's thread, and the userdata is the C engine itself.
 struct AioimeCallbacks: @unchecked Sendable {
     var userdata: UnsafeMutableRawPointer?
+    /// The wake's own userdata (a token the C side looks up by pointer value): the
+    /// wake can arrive after the engine is gone, so it never carries the engine.
+    var wakeUserdata: UnsafeMutableRawPointer?
     var commit: AioimeCommitFn
     var preedit: AioimePreeditFn
     var candidates: AioimeCandidatesFn
@@ -56,7 +59,8 @@ final class CBridgeClient: IBusClient {
     }
 
     func updatePreedit(_ text: String, cursor: Int, visible: Bool) {
-        text.withCString { callbacks.preedit(callbacks.userdata, $0, Int32(cursor), visible ? 1 : 0, 0) }
+        // Clamped, never trapping: a cursor past Int32's range is a bug upstream, not a crash here.
+        text.withCString { callbacks.preedit(callbacks.userdata, $0, Int32(clamping: cursor), visible ? 1 : 0, 0) }
     }
 
     /// The ghost goes through the same callback with its flag set: the C side draws it grey, the caret
@@ -75,6 +79,9 @@ final class CBridgeClient: IBusClient {
     }
 
     func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool) {
+        // The count the C side is handed is the rows it is handed, clamped to what its Int32 holds:
+        // the array is cut to match, so it never reads past what was passed.
+        let rows = Array(rows.prefix(Int(Int32.max)))
         var texts: [UnsafePointer<CChar>?] = rows.map { copyForC($0.text) }
         var comments: [UnsafePointer<CChar>?] = rows.map { copyForC($0.comment) }
         defer {
@@ -83,7 +90,8 @@ final class CBridgeClient: IBusClient {
         texts.withUnsafeMutableBufferPointer { textBuffer in
             comments.withUnsafeMutableBufferPointer { commentBuffer in
                 callbacks.candidates(callbacks.userdata, textBuffer.baseAddress, commentBuffer.baseAddress,
-                                     Int32(rows.count), Int32(highlighted ?? -1), visible ? 1 : 0)
+                                     Int32(clamping: rows.count), Int32(clamping: highlighted ?? -1),
+                                     visible ? 1 : 0)
             }
         }
     }
@@ -93,7 +101,7 @@ final class CBridgeClient: IBusClient {
     }
 
     func deleteSurroundingText(offset: Int, count: Int) {
-        callbacks.deleteSurrounding(callbacks.userdata, Int32(offset), Int32(count))
+        callbacks.deleteSurrounding(callbacks.userdata, Int32(clamping: offset), Int32(clamping: count))
     }
 }
 
@@ -108,6 +116,9 @@ private func box(_ engine: UnsafeMutableRawPointer?) -> AioimeEngineBox? {
 public func aioimeShellStart() {
     Platform.current = .linux
     LinuxShellEnvironment.warmUp()
+    // The week's store (its salt from the Secret Service, its counts from disk) made ready in
+    // the background, so the first field's services don't wait for it.
+    LinuxWeekStatsStore.warmUp()
 }
 
 /// What the C side's main does as it ends (its bus disconnected): the question sessions' processes end with
@@ -119,11 +130,12 @@ public func aioimeShellStop() {
 
 /// Makes an engine: the pointer the C side keeps and hands back to every other call here.
 @_cdecl("aioime_engine_create")
-public func aioimeEngineCreate(userdata: UnsafeMutableRawPointer?, commit: AioimeCommitFn, preedit: AioimePreeditFn,
+public func aioimeEngineCreate(userdata: UnsafeMutableRawPointer?, wakeUserdata: UnsafeMutableRawPointer?,
+                               commit: AioimeCommitFn, preedit: AioimePreeditFn,
                                candidates: AioimeCandidatesFn, auxiliary: AioimeAuxiliaryFn,
                                deleteSurrounding: AioimeDeleteSurroundingFn,
                                wake: AioimeWakeFn) -> UnsafeMutableRawPointer? {
-    let callbacks = AioimeCallbacks(userdata: userdata, commit: commit, preedit: preedit, candidates: candidates,
+    let callbacks = AioimeCallbacks(userdata: userdata, wakeUserdata: wakeUserdata, commit: commit, preedit: preedit, candidates: candidates,
                                     auxiliary: auxiliary, deleteSurrounding: deleteSurrounding, wake: wake)
     return Unmanaged.passRetained(AioimeEngineBox(callbacks: callbacks)).toOpaque()
 }
@@ -198,8 +210,7 @@ public func aioimeEngineSurroundingText(_ engine: UnsafeMutableRawPointer?, text
 /// What the field is for, as the client told it: an IBusInputPurpose and its hints, as they came.
 @_cdecl("aioime_engine_content_type")
 public func aioimeEngineContentType(_ engine: UnsafeMutableRawPointer?, purpose: UInt32, hints: UInt32) {
-    _ = hints  // the hints (a password field's among them) add nothing the purpose doesn't say here
-    box(engine)?.bridge.contentTypeChanged(purpose: purpose)
+    box(engine)?.bridge.contentTypeChanged(purpose: purpose, hints: hints)
 }
 
 /// The session's work's answers, handed in: the C side calls this from the idle callback `wake` arranged.

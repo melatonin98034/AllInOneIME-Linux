@@ -9,17 +9,29 @@ import Foundation
 /// through the XIM bridge, a client without the capability) tells none: every read below then answers as
 /// the Mac's does for a field that reads nothing back — the part counts as read, and says nothing.
 public struct SurroundingText: Equatable, Sendable {
-    public var text: String
-    /// The caret's position in `text`, in characters (Unicode scalars).
-    public var cursor: Int
+    public var text: String {
+        didSet {
+            cursor = Self.clamped(cursor, in: text)
+            anchor = Self.clamped(anchor, in: text)
+        }
+    }
+    /// The caret's position in `text`, in characters (Unicode scalars), kept inside the text.
+    public var cursor: Int { didSet { cursor = Self.clamped(cursor, in: text) } }
     /// The selection anchor's position in `text`, in characters: the selection is between it and the caret
-    /// (the two are equal when nothing is selected).
-    public var anchor: Int
+    /// (the two are equal when nothing is selected). Kept inside the text, as the caret is.
+    public var anchor: Int { didSet { anchor = Self.clamped(anchor, in: text) } }
+
+    private static func clamped(_ position: Int, in text: String) -> Int {
+        min(max(position, 0), text.unicodeScalars.count)
+    }
 
     public init(text: String, cursor: Int, anchor: Int) {
         self.text = text
-        self.cursor = cursor
-        self.anchor = anchor
+        // The client's word, clamped to the text it came with: a cursor or anchor outside it (a buggy
+        // client, a telling that raced an edit) names no position, and every reader below goes by
+        // these — left unclamped, a selection range could run past the text or below zero.
+        self.cursor = Self.clamped(cursor, in: text)
+        self.anchor = Self.clamped(anchor, in: text)
     }
 
     /// The selection's range in characters (empty at the caret).
@@ -105,16 +117,40 @@ public enum LinuxFieldReading {
 
     /// Reads `parts` of what the field says into `context`. Every part asked for counts as read, what
     /// wasn't told counting as unknown, as the Mac's read does.
+    ///
+    /// The password gate is hard here, not only the session's asking: the field's text — its selection,
+    /// where the selection is, the character before the caret, the text around it — is read only in a
+    /// field told to be no password field (`passwordField == false`). A password field's, and an
+    /// untold field's (one that might be a password field), reads as nothing, whatever was asked for:
+    /// a caller that asks out of turn gets no text out of either.
     public static func read(_ parts: FieldContext.Parts, surrounding: SurroundingText?, passwordField: Bool?,
                             into context: inout FieldContext) {
         if parts.contains(.secure) { context.secure = false }  // no secure input to be on (see above)
         if parts.contains(.passwordField) { context.passwordFieldUnknown = passwordField == nil }
-        if parts.contains(.selectedRange) { context.selectedRange = selectedRange(surrounding) }
-        if parts.contains(.selection) { context.selection = selection(surrounding) }
-        if parts.contains(.beforeCaret) { context.beforeCaret = beforeCaret(surrounding) }
-        if parts.contains(.text) { context.text = fieldText(surrounding, before: ReplyContext.Limits.fieldBefore,
-                                                            after: ReplyContext.Limits.fieldAfter) }
+        if passwordField == false {
+            if parts.contains(.selectedRange) { context.selectedRange = selectedRange(surrounding) }
+            if parts.contains(.selection) { context.selection = selection(surrounding) }
+            if parts.contains(.beforeCaret) { context.beforeCaret = beforeCaret(surrounding) }
+            if parts.contains(.text) { context.text = fieldText(surrounding, before: ReplyContext.Limits.fieldBefore,
+                                                                after: ReplyContext.Limits.fieldAfter) }
+        } else if parts.contains(.beforeCaret) {
+            context.beforeCaret = .unknown
+        }
         context.read.formUnion(parts)
+    }
+
+    /// What a modifier change's field says, as `context(for:)` for a key: the session's
+    /// `fieldWants(forModifiers:)` asked again until it wants nothing more (the action key's tap reads
+    /// the field where `@reply` is open). The same password gate as every read here.
+    public static func context(forModifiers change: ModifierChange, surrounding: SurroundingText?,
+                               passwordField: Bool?,
+                               wants: (FieldContext) -> FieldContext.Parts) -> FieldContext {
+        var context = FieldContext(field: FieldInfo(secure: passwordField == true))
+        while true {
+            let missing = wants(context).subtracting(context.read)
+            if missing.isEmpty { return context }
+            read(missing, surrounding: surrounding, passwordField: passwordField, into: &context)
+        }
     }
 
     /// What the field says once typing pauses (`SessionOutput.readField`: autocomplete's read, and Code's
@@ -126,7 +162,9 @@ public enum LinuxFieldReading {
         var context = FieldContext(read: [.secure, .passwordField],
                                    field: FieldInfo(secure: passwordField == true))
         context.passwordFieldUnknown = passwordField == nil
-        if passwordField != true, let surrounding {
+        // Only a field told to be no password field is read after a pause, as at a key (`read`'s
+        // gate): an untold field's text goes to no model either.
+        if passwordField == false, let surrounding {
             context.selectedRange = selectedRange(surrounding)
             let before = id < 0 ? ReplyContext.Limits.fieldBefore : Autocomplete.beforeLimit
             let after = id < 0 ? ReplyContext.Limits.fieldAfter : Autocomplete.afterLimit
@@ -169,14 +207,47 @@ public enum LinuxFieldReading {
     }
 
     /// The text around the caret (`FieldText`: `@reply`'s context, autocomplete's, Code's words), up to
-    /// `before` characters before the selection's start and `after` after its end, without the selection
-    /// itself; nil when no surrounding text was told.
+    /// `before` UTF-16 units before the selection's start and `after` after its end, without the
+    /// selection itself; nil when no surrounding text was told. The limits count UTF-16 units, as the
+    /// Mac's read counts them (its spans are `NSRange` lengths, `FieldTextReading`): counted in
+    /// graphemes here, a field of emoji would hand over twice the text the same limit allows there.
+    /// A grapheme that would cross the limit is left out whole, never cut.
     public static func fieldText(_ surrounding: SurroundingText?, before beforeLimit: Int,
                                  after afterLimit: Int) -> FieldText? {
         guard let surrounding, let start = surrounding.index(atCharacterOffset: surrounding.selectionRange.lowerBound),
               let end = surrounding.index(atCharacterOffset: surrounding.selectionRange.upperBound) else { return nil }
-        let before = String(surrounding.text[..<start].suffix(beforeLimit))
-        let after = String(surrounding.text[end...].prefix(afterLimit))
+        let before = suffix(of: surrounding.text[..<start], utf16Limit: beforeLimit)
+        let after = prefix(of: surrounding.text[end...], utf16Limit: afterLimit)
         return FieldText(before: before, after: after)
+    }
+
+    /// The last whole graphemes of `text` that fit in `limit` UTF-16 units (none where the limit is
+    /// none or below).
+    private static func suffix(of text: Substring, utf16Limit limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        var units = 0
+        var start = text.endIndex
+        while start > text.startIndex {
+            let previous = text.index(before: start)
+            let width = text[previous].utf16.count
+            if units + width > limit { break }
+            units += width
+            start = previous
+        }
+        return String(text[start...])
+    }
+
+    /// The first whole graphemes of `text` that fit in `limit` UTF-16 units.
+    private static func prefix(of text: Substring, utf16Limit limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        var units = 0
+        var end = text.startIndex
+        while end < text.endIndex {
+            let width = text[end].utf16.count
+            if units + width > limit { break }
+            units += width
+            end = text.index(after: end)
+        }
+        return String(text[..<end])
     }
 }

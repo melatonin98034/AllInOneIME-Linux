@@ -1,6 +1,9 @@
 import AllInOneIMECore
 import AllInOneIMELinux
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// The reminder alarm's and Rime sync's commands (`main.swift`'s switch): the shell's own machinery,
 /// run as their own processes — systemd runs `remind-fire` at a reminder's time, the session's
@@ -11,17 +14,26 @@ import Foundation
 /// (`LinuxReminderScheduler.fire` — marked fired first, then the notification).
 func remindFire(_ id: String) {
     let fired = LinuxReminderScheduler.shared.fire(id: id)
-    print(fired ? "reminder \(id): fired" : "reminder \(id): nothing to fire (unknown, timeless, or already fired)")
+    let shown = id.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        .map(String.init).joined()
+    print(fired ? "reminder \(shown): fired" : "reminder \(shown): nothing to fire (unknown, timeless, or already fired)")
 }
 
 /// `reminder-daemon`: the watcher for sessions with no systemd user manager — reads the store every
 /// few seconds and fires what is due (`LinuxReminderScheduler.fireDue`). Runs until the session ends
 /// it; started by the install's autostart entry, as it is started here by hand for a test.
 func reminderDaemon() -> Never {
+    // One watcher, however many autostarts ask: a second daemon stands down.
+    guard let daemonLock = LinuxReminderScheduler.shared.acquireDaemonLock() else {
+        FileHandle.standardError.write(Data("allinoneime-config: a reminder daemon is already watching; standing down\n".utf8))
+        exit(0)
+    }
+    _ = daemonLock  // held for the daemon's life
     FileHandle.standardError.write(Data("allinoneime-config: reminder daemon watching \(LinuxPaths.remindersFile.path)\n".utf8))
     while true {
-        for stored in LinuxReminderScheduler.shared.fireDue() {
-            FileHandle.standardError.write(Data("allinoneime-config: reminder fired: \(stored.title)\n".utf8))
+        for _ in LinuxReminderScheduler.shared.fireDue() {
+            // No title: stderr is the journal, and a reminder's text is the user's.
+            FileHandle.standardError.write(Data("allinoneime-config: reminder fired\n".utf8))
         }
         Thread.sleep(forTimeInterval: 5)
     }
@@ -31,6 +43,14 @@ func reminderDaemon() -> Never {
 /// (`RimeServiceLinux.syncUserData`), waited out here — a command can wait; the engine's keys never
 /// do. Prints the sync folder librime names, so what was synced where is on the record.
 func rimeSync() {
+    // One sync across processes: two `rime-sync` runs (or one racing the engine's own
+    // deploy) writing librime's user data at once is how learned words are lost. The lock
+    // is the kernel's, held for this process's life; a second run says so and stops.
+    guard let syncLock = LinuxPrivateFiles.tryLock(
+        CorePaths.dataDir.appendingPathComponent("rime-sync.lock")) else {
+        fail("another rime-sync is already running")
+    }
+    _ = syncLock  // held until this process ends
     let service = RimeServiceLinux.shared
     service.start()
     guard service.waitUntilReady(timeout: 120) else { fail("librime is still deploying after 120s; not synced") }

@@ -9,11 +9,15 @@
 #include "aioime_bridge.h"
 
 GType aioime_engine_get_type(void);
+/* Every live engine taken down (engine.c): a disconnect ends the fields' sessions before the
+ * shell stops, instead of quitting under them. */
+void aioime_engines_destroy_all(void);
 
 static void on_disconnected(IBusBus *bus, gpointer data) {
     (void)bus;
     (void)data;
-    aioime_shell_stop(); /* the question sessions' processes end with the engine */
+    aioime_engines_destroy_all(); /* the fields' sessions end first */
+    aioime_shell_stop();          /* the question sessions' processes end with the engine */
     ibus_quit();
 }
 
@@ -29,6 +33,8 @@ int main(int argc, char **argv) {
     IBusBus *bus = ibus_bus_new();
     if (!ibus_bus_is_connected(bus)) {
         g_warning("AllInOneIME: not connected to the IBus daemon");
+        aioime_shell_stop();
+        g_object_unref(bus);
         return 1;
     }
     g_signal_connect(bus, "disconnected", G_CALLBACK(on_disconnected), NULL);
@@ -37,7 +43,16 @@ int main(int argc, char **argv) {
     ibus_factory_add_engine(factory, "allinoneime", aioime_engine_get_type());
 
     if (by_daemon) {
-        ibus_bus_request_name(bus, "org.allinoneime.IBus.AllInOneIME", 0);
+        /* 0 is failure (ibusbus.h): a name not granted — another engine process holding it, the
+         * daemon refusing — leaves a process no field can reach, which should say so and go,
+         * not sit in the main loop looking started. */
+        if (ibus_bus_request_name(bus, "org.allinoneime.IBus.AllInOneIME", 0) == 0) {
+            g_warning("AllInOneIME: the daemon did not grant the engine name");
+            aioime_shell_stop();
+            g_object_unref(factory);
+            g_object_unref(bus);
+            return 1;
+        }
     } else {
         /* Development: register the component from the XML installed beside the binary (the Makefile puts it
          * there), so the daemon can start this process on demand like the installed one. */
@@ -45,13 +60,26 @@ int main(int argc, char **argv) {
         gchar *path = g_build_filename(directory, "allinoneime.xml", NULL);
         IBusComponent *component = ibus_component_new_from_file(path);
         if (component)
-            ibus_bus_register_component(bus, component);
-        else
-            g_warning("AllInOneIME: no component at %s; run under the daemon that started us", path);
+            g_object_ref_sink(component); /* born floating, as IBus serializables are */
+        gboolean registered = component && ibus_bus_register_component(bus, component);
+        if (!registered)
+            g_warning("AllInOneIME: no component registered from %s; run under the daemon that started us",
+                      path);
         g_free(path);
         g_free(directory);
+        if (!registered) {
+            aioime_shell_stop();
+            g_clear_object(&component);
+            g_object_unref(factory);
+            g_object_unref(bus);
+            return 1;
+        }
+        g_object_unref(component);
     }
 
     ibus_main();
+    aioime_engines_destroy_all();
+    g_object_unref(factory);
+    g_object_unref(bus);
     return 0;
 }

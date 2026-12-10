@@ -1,9 +1,9 @@
 import AllInOneIMECore
 import Foundation
 
-/// Level one's stand-in, kept as the tests' engine and the shell's fallback now that librime is wired on
-/// Linux (`RimeEngine`, the `SessionBridge` convenience init's default): hand one of these to `SessionBridge`
-/// instead and level one is this again, no other change. The core's `AllInOneIMERime` is in the core's package
+/// Level one's stand-in, the tests' engine only (it lives in the test target: no production fallback
+/// ships — the shell's engine is `RimeEngine`, the `SessionBridge` convenience init's default): hand
+/// one of these to `SessionBridge` and level one is this again, no other change. The core's `AllInOneIMERime` is in the core's package
 /// only where librime is built (today macOS and Windows; the core's Package.swift leaves the product out on
 /// Linux), so this shell carries its own wrapper (`CRimeLinux` + `RimeEngine`). This stand-in is the core's
 /// tests' `FakeEngine` (Core/Tests/AllInOneIMETestSupport) under a shell's name: the same whole-input

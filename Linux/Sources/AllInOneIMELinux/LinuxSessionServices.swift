@@ -12,11 +12,12 @@ extension SessionServices {
     /// - the converter every field shares (`ClaudeSessionLinux.sharedConverter`), with the core's own loaders
     ///   and the CLI question sessions wired (`ClaudeSessionLinux.managers`), as the Mac's services carry its
     ///   `sharedConverter`: `@question` goes to the CLI the config chooses (`Config.ai`), or to the provider;
-    /// - the settings, read from the core's config file as they are now (`Config.load`, the same file the Mac's
-    ///   `LiveConfig` reads; the Mac re-reads it as it changes, this one reads it as asked — a watcher is a TODO);
+    /// - the settings, from the core's config file through a cache (`LinuxConfigCache`: the file's stamp
+    ///   decides a re-read, a file that stops parsing keeps the last good settings and says so in the
+    ///   log — never a silent fall back to defaults on a key);
     /// - level one: the field's engine, given by the caller — the shell's own is the `RimeEngine` (librime;
-    ///   `SessionBridge`'s convenience init), the tests' a `StandInEngine`, which stays in the tree as the
-    ///   fallback: hand one to `SessionBridge` instead and level one is the stand-in again, no other change.
+    ///   `SessionBridge`'s convenience init), the tests' a `StandInEngine` (in the test target — no production fallback ships):
+    ///   hand one to `SessionBridge` instead and level one is the stand-in again, no other change.
     ///   `engineIsValid` is the default's "still good" (nothing redeploys librime here, so its sessions live
     ///   as long as their engines);
     /// - `@open`'s search: the desktop's apps (its `.desktop` entries, Chinese names and their pinyin
@@ -57,7 +58,7 @@ extension SessionServices {
     /// them false).
     public static func linux(engine: any PinyinEngine) -> SessionServices {
         var services = SessionServices(converter: ClaudeSessionLinux.sharedConverter,
-                                       loadSettings: { (try? Config.load()) ?? .default })
+                                       loadSettings: { LinuxConfigCache.shared.load() })
         // The week's counts, kept on disk by the one store every field shares (`LinuxWeekStatsStore`): the
         // core's own is a memory per services, which would forget the week as each field's engine went.
         services.weekStats = LinuxWeekStatsStore.shared.stats
@@ -81,11 +82,10 @@ extension SessionServices {
         services.loadOpenHistory = { LinuxOpenHistory.shared.load() }
         services.recordOpen = { LinuxOpenHistory.shared.record($0) }
         services.instantResults = { query, history in
-            // From the index's memory; until its first build lands, the two folders of the shell's first
-            // round answer as they did (their files are the index's too, once it is made).
-            let rows = LinuxOpenSearch.shared.results(for: query, history: history)
-            let known = Set(rows.map(\.path))
-            return rows + LinuxInstantFiles.results(for: query).filter { !known.contains($0.path) }
+            // From the index's memory only — nothing is enumerated or stat'ed on a key. Until the
+            // first build lands (queued as the first engine is made) the answer is what the index
+            // holds so far, and the async search behind it fills the rest in.
+            LinuxOpenSearch.shared.results(for: query, history: history)
         }
         services.searchFileNames = { query, history in
             LinuxOpenSearch.shared.refreshAppsIfChanged()
@@ -226,21 +226,108 @@ private enum LinuxEnglishWords {
     static let held = EnglishWords.Held()
 }
 
-/// `@open` as its text is typed, from what is known at once: the files in the core's config and data directories
-/// whose names contain the query, as `SearchResult`s. A stand-in for the Mac's app index plus its folders, small on
-/// purpose: it proves the path (the session lists these on the key) without an index to keep.
-enum LinuxInstantFiles {
-    static func results(for query: String) -> [SearchResult] {
-        let needle = query.lowercased()
-        guard !needle.isEmpty else { return [] }
-        var results: [SearchResult] = []
-        for directory in [CorePaths.configDir, CorePaths.dataDir] {
-            let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-            for entry in entries where entry.lastPathComponent.lowercased().contains(needle) {
-                results.append(SearchResult(name: entry.lastPathComponent, path: entry.path,
-                                            isFolder: entry.hasDirectoryPath))
-            }
+/// The config file, cached for the key's thread: `loadSettings` is asked on panel updates and
+/// type-outs, and reading and parsing the file each time is disk work on the engine's thread
+/// (review blocking 19). The cache re-reads only where the file's stamp (modification time and
+/// size) has moved, and not more often than `recheckInterval` — a settings change lands within
+/// that of the next ask. A file that stops parsing keeps the last good settings (the defaults
+/// only where none was ever read) and logs it once per stamp: a corrupt config must not silently
+/// become the defaults mid-typing, with the user's provider, commands and switches gone.
+public final class LinuxConfigCache: @unchecked Sendable {
+    public static let shared = LinuxConfigCache()
+
+    static let recheckInterval: TimeInterval = 0.25
+
+    private let fixedURL: URL?
+    private var cachedURL: URL?
+    private let lock = NSLock()
+    private var cached: Config?
+    private var stamp: Stamp?
+    private var checkedAt: Date?
+    private var loggedStamp: Stamp?
+
+    private struct Stamp: Equatable {
+        var modified: Date?
+        var size: Int
+    }
+
+    /// `url` nil: the config file as `Config.defaultURL` names it at each recheck.
+    public init(url: URL? = nil) {
+        fixedURL = url
+    }
+
+    public func load(now: Date = Date()) -> Config {
+        // The stamp and the file are read outside the lock (disk work must not
+        // hold every other field's ask behind it); the lock is taken to claim
+        // the recheck and to swap the result in. A caller that arrives during
+        // the read answers from the cache as it stands.
+        lock.lock()
+        if let cached, let checkedAt, now.timeIntervalSince(checkedAt) < Self.recheckInterval {
+            lock.unlock()
+            return cached
         }
-        return results
+        checkedAt = now
+        let url = fixedURL ?? Config.defaultURL
+        if url != cachedURL {
+            cachedURL = url
+            cached = nil
+            stamp = nil
+            loggedStamp = nil
+        }
+        let knownStamp = stamp
+        let knownCached = cached
+        lock.unlock()
+        let current = stampNow(url)
+        if let knownCached, current == knownStamp { return knownCached }
+        do {
+            let loaded = try Self.loadBounded(url)
+            lock.lock()
+            if cachedURL == url {
+                cached = loaded
+                stamp = current
+                loggedStamp = nil
+            }
+            lock.unlock()
+            return loaded
+        } catch {
+            lock.lock()
+            if cachedURL == url, loggedStamp != current {
+                loggedStamp = current
+                FileHandle.standardError.write(Data(
+                    "allinoneime-linux: the config file couldn't be read (\(error.localizedDescription)); keeping the last good settings\n".utf8))
+            }
+            let fallback = cachedURL == url ? cached : nil
+            lock.unlock()
+            // The stamp is not taken as read: a repaired file is picked up at the next recheck.
+            return fallback ?? knownCached ?? .default
+        }
+    }
+
+    /// The config read bounded (batch 7 S5): `Config.load` is the core's
+    /// unbounded `Data(contentsOf:)` — a FIFO standing at the config's name
+    /// would hold the read (and a huge file would be read whole) on a thread
+    /// a key waits behind. Through `readStoreFile` instead: missing is a
+    /// fresh config (the core's own answer), unreadable/past the bound
+    /// throws into the keep-the-last-good path above, and the bytes decode
+    /// as the core decodes them.
+    static let maxConfigBytes = 16 * 1024 * 1024
+
+    static func loadBounded(_ url: URL) throws -> Config {
+        switch LinuxPrivateFiles.readStoreFile(url, limit: maxConfigBytes) {
+        case .missing:
+            return .fresh
+        case .unreadable:
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO),
+                          userInfo: [NSLocalizedDescriptionKey:
+                                        "the config file couldn't be read as a bounded regular file"])
+        case let .data(data):
+            return try JSONDecoder().decode(Config.self, from: data)
+        }
+    }
+
+    private func stampNow(_ url: URL) -> Stamp {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return Stamp(modified: attributes?[.modificationDate] as? Date,
+                     size: (attributes?[.size] as? NSNumber)?.intValue ?? -1)
     }
 }

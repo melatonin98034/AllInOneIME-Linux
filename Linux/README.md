@@ -1,16 +1,20 @@
 # AllInOneIME on Linux
 
-A skeleton of the Linux shell, layered like the macOS shell: a thin framework process in front, the shared core
-(`../Core`) behind it, and the platform filled in where the core asks for it. It builds, its bridge runs, and —
-since 2026-12-09 — it types real pinyin into a real desktop application through librime (see
-`acceptance/ACCEPTANCE.md`, third acceptance; "What is missing" below is what is still not there).
+The Linux shell, layered like the macOS shell: a thin framework process in front, the shared core
+(`../Core`) behind it, and the platform filled in where the core asks for it. It types real pinyin
+(and shuangpin, Zhuyin, Wubi 86 and Quick) into real desktop applications through librime, runs the
+Magic Key and the `@` commands, keeps keys in the Secret Service, and ships as a `.deb`
+(`packaging/`). `PARITY.md` is the honest one-to-one ledger against the Mac — what is aligned, what
+is partial and why, and what is unverified (a real GNOME/KDE session, Wayland, Qt clients, a cloud
+AI endpoint, signed-in CLI sessions); `acceptance/ACCEPTANCE.md` records the desktop acceptances
+(rounds 1–12, on Xvfb + openbox + GTK) and the five-batch review-fix pass that followed them.
 
 ## Why IBus
 
 The core's engine layer already speaks X11: `PinyinEngine` takes X11 keysyms and X11 modifier masks, and IBus
 key events are X11 keyvals with the same state bits, so keys cross with a table lookup and no translation layer.
 IBus also draws the candidate window and shows the preedit itself, so the shell needs no window code of its own.
-Fcitx5 is a fine framework, but its plugin ABI is C++ with CMake modules; for a skeleton, IBus's C API is the
+Fcitx5 is a fine framework, but its plugin ABI is C++ with CMake modules; for this shell, IBus's C API is the
 smaller step. An `IBusEngine` is a GObject subclass, which Swift cannot define, so the framework glue is a thin
 C layer (`IBus/`) and everything behind it is Swift, called through a small C ABI (`IBus/aioime_bridge.h`).
 
@@ -25,8 +29,8 @@ C layer (`IBus/`) and everything behind it is Swift, called through a small C AB
 | `SessionServices+Mac.swift` (`SessionServices.mac`) | `Sources/AllInOneIMELinux/LinuxSessionServices.swift` (`SessionServices.linux`) |
 | `MacPlatform.swift` (`Platform.mac`) | `Sources/AllInOneIMELinux/LinuxPlatform.swift` (`Platform.linux`) |
 | `MacKeyCodes.swift` (Carbon key codes) | `Sources/AllInOneIMELinux/IBusKeyMapping.swift` (IBus keyvals) |
-| `RimeService` (librime through `AllInOneIMERime`) | `RimeEngine.swift` + `Sources/CRimeLinux/` — librime 1.16.1 through this shell's own wrapper (the core's `AllInOneIMERime` stays macOS/Windows); `StandInEngine.swift` remains the tests' whole-word stand-in and the fallback |
-| Settings app, menu, installer | `Settings/allinoneime-settings` — a GTK window over `allinoneime-config` (AI + General pages; the Mac's other pages are still missing), no menu, no installer |
+| `RimeService` (librime through `AllInOneIMERime`) | `RimeServiceLinux.swift` + `RimeEngine.swift` + `Sources/CRimeLinux/` — librime 1.16.1 (lua/octagram/predict plugins linked into the one `.so`) through this shell's own wrapper; the core's `AllInOneIMERime` stays macOS/Windows. The tests' stand-in engine lives in the test target; no production fallback ships |
+| Settings app, menu, installer | `Settings/allinoneime-settings` — a GTK window (all six pages plus Dictionary) over `allinoneime-config`, a first-run window (`Settings/allinoneime-firstrun`), and the `.deb` in `packaging/` |
 
 Two shape differences from the Mac, both the framework's, not the product's:
 
@@ -42,69 +46,60 @@ Two shape differences from the Mac, both the framework's, not the product's:
 - `Package.swift` — the shell as its own package, depending on `../Core` by path, as the Mac shell does.
 - `Sources/AllInOneIMELinux/` — the Swift shell: the bridge, the key mapping, the platform, the session services,
   the C ABI the IBus side calls.
+- `Sources/AllInOneIMEConfig/` — `allinoneime-config`, the settings window's command-line twin.
 - `IBus/` — the C engine and process, the component XML, and a Makefile that builds both halves.
-- `Tests/` — headless smoke tests: the bridge driven with IBus key values, no daemon or display needed.
+- `Settings/` — the GTK settings window and first-run window (Python over the CLI).
+- `packaging/` — the `.deb` builds, the install manifest, and `check-package.sh`, which asserts a
+  staged tree / built package really carries the rime data (Quick's included), the manifest's
+  files, the declared Depends, conffiles and third-party notices.
+- `Tests/` — headless tests: the bridge driven with IBus key values, no daemon or display needed,
+  plus the packaging contract tests.
+- `changes/linux-port.md` — the changelog fragment for the Linux port, to move to the repository's
+  `changes/` on merge (this work is confined to `Linux/`).
 
 ## Build and test
 
 ```sh
 export PATH=<swift-6.4-toolchain>/usr/bin:$PATH
+export PKG_CONFIG_PATH=<librime-build>/rime-pc   # where rime.pc lives, if not installed system-wide
 swift build          # the Swift shell
-swift test           # the bridge smoke tests
+swift test           # the headless suite (188 tests at the review-fix pass)
 make -C IBus         # the engine binary: IBus/build/allinoneime-ibus (+ its component XML and the core's
                      # resource bundle beside it)
-make -C IBus install # /usr/libexec/allinoneime-ibus, /usr/share/ibus/component/allinoneime.xml
+sudo make -C IBus install   # /usr/libexec/allinoneime-ibus, /usr/share/ibus/component/allinoneime.xml,
+                            # the settings tool/window, and level one's data in /usr/share/allinoneime/rime
+Linux/packaging/build-deb.sh         # the .deb (asserts its own contents before reporting success)
+Linux/packaging/build-voice-deb.sh   # the separate voice-assets .deb (model hash-pinned)
 ```
 
-Needs `libibus-1.0-dev` (pkg-config `ibus-1.0`) for the C half, and librime 1.16.1 built from the official
-source release (with its lua, octagram and predict plugins) installed under `/usr/local` (pkg-config `rime`)
-for level one; `make -C IBus install` also puts rime-ice's data (the root Makefile pins the release) in
-`/usr/share/allinoneime/rime` when `RIME_ICE_DIR` names it unpacked.
+Needs `libibus-1.0-dev` (pkg-config `ibus-1.0`) and `libsecret-1-dev` for the C half — the
+Makefile fails naming whatever pkg-config cannot find — and librime 1.16.1 built from the official
+source release (with its lua, octagram and predict plugins) for level one. `make -C IBus install`
+also puts the data in `/usr/share/allinoneime/rime`: rime-ice's release plus Quick's staged files
+(rime-quick, rime-cangjie, rime-essay), from `~/workspace/rime-build/<name>` by default
+(`RIME_BUILD_DIR` / `RIME_ICE_DIR` / … override). Missing data fails the install;
+`REQUIRE_RIME_DATA=0` is the explicit data-less development opt-out. Voice assets install to
+`/usr/local/share/allinoneime/voice` from a whisper.cpp build when one is at hand
+(`WHISPER_BUILD`); the packages split them out (`packaging/README.md`).
 
-Checked on this machine (no desktop): `swift build` and the C link pass; `swift test` passes (type `nihao`,
-the preedit shows it and the candidates offer 你好； space commits 你好； Backspace and Escape behave; a clicked
-candidate commits); and under `dbus-run-session` with `ibus-daemon` running, the daemon accepts the engine —
-`ibus engine allinoneime` sets it as the current engine with the process standing.
+Setup gotchas worth keeping: the GTK3 IM module lives in the separate `ibus-gtk3` package (without
+it keys bypass IBus entirely — it is in the `.deb`'s Depends), and a non-daemonized `ibus-daemon`
+exits when its parent shell exits, so it must run `--daemonize`.
 
-## What is missing
+## What is partial, in one place
 
-For real typing on a real desktop, in the order it will be felt:
+`PARITY.md`'s ledger is the record (148 items: ✓ 68 · ◐ 74 · eco 5 · ✗ 1 at the review-fix pass).
+The differences a user is most likely to feel:
 
-1. **A desktop to type into — built 2026-12-08, and the first acceptance
-   failed on the engine, not the desktop.** Xvfb + openbox + mousepad +
-   `ibus-daemon` now run on this machine (see `acceptance/ACCEPTANCE.md` for the
-   package list and `acceptance/start-desktop.sh`); the engine registers, sets
-   as current and spawns on focus. But typing never shows a preedit or a
-   candidate window, and the engine segfaults three times in `cb_candidates`
-   (`ibus_lookup_table_clear` on a NULL table) when the field is reset or loses
-   focus mid-composition (full stacks in `acceptance/CRASH-LOG.md`). That crash is fixed and typing passes
-   since the second acceptance (2026-12-09, in the same file). Two setup
-   gotchas worth keeping: the GTK3 IM module lives in the separate `ibus-gtk3`
-   package (without it keys bypass IBus entirely), and a non-daemonized
-   `ibus-daemon` exits when its parent shell exits, so it must run
-   `--daemonize`. First acceptance on a GNOME/IBus desktop is still untried; the Xvfb stack is the one
-   exercised.
-2. **librime's depth.** Wired 2026-12-09 (third acceptance): librime 1.16.1 + rime-ice through this shell's
-   own `CRimeLinux`/`RimeEngine`, since `AllInOneIMERime` is excluded from the core's Linux build. Not yet at
-   the Mac wrapper's depth: personal dictionaries, English words among the candidates, the removed-candidates
-   Lua filter, redeploys as the settings change, and background deployment (the first engine waits out the
-   deployment instead) are all still missing.
-3. **Reading the field.** Wired 2026-12-09 (fifth acceptance): IBus surrounding text and the content type
-   are read, so a command works on the selection and its result replaces the selection's range; clients
-   that tell no surrounding text (the XIM bridge) keep the caret-only fallback.
-4. **The rest of the services.** `SessionServices.linux` fills settings, the level-one engine, `@open`'s
-   search (the desktop's apps and the home folder's files by name, sixth acceptance) and clipboard history
-   (the engine records what is copied, sixth acceptance); search providers, terminal agents,
-   notes/reminders/contacts/messages, voice, and the pointer/key watches are still the core's no-op
-   defaults, each marked in `LinuxSessionServices.swift`.
-5. **Platform pieces.** Secrets are kept since the fourth acceptance (2026-12-09): the Secret Service store
-   (`SecretServiceStore.swift` over a thin C layer on libsecret) is what `Platform.linux` installs, so API
-   keys live in the desktop's keyring as they live in the Mac's — and the AI main line answers end to end
-   with them (see `acceptance/ACCEPTANCE.md` and `PARITY.md`). The clipboard is read as well since the
-   sixth acceptance (`xclip`/`wl-paste`, answered off the engine's thread), and its history is kept
-   (texts only). A settings window exists since the sixth acceptance too (`Settings/`: a GTK window over
-   the `allinoneime-config` CLI, which grew the commands the window needs — per-provider model, base URL
-   and key, the input languages, the clipboard-history switch); it covers the AI page and General's core
-   items, not yet the Mac's other pages. Still missing here: a status menu, and notifications.
-6. **Packaging.** The Makefile's install is a sketch (libexec + component + the resource bundle); a real package
-   (deb/rpm/Flatpak) and the engine's restart-on-upgrade story are undecided.
+1. **Selection reading needs a told content type.** A field whose client never set one is unknown
+   and is not read (the password rule's safe side), so `@improve` on a selection degrades to
+   caret-only in such fields; XIM clients tell no surrounding text at all.
+2. **Voice**: recognition is verified through a file source; the microphone path is unverified on
+   the acceptance VM (no sound device), partials are periodic re-recognition rather than streaming,
+   and there is no hands-free.
+3. **AI**: verified against a stub and a local model endpoint; a cloud provider endpoint and
+   signed-in CLI sessions (Claude Code / Codex / Antigravity / Kiro) are unverified — the real
+   tools were driven to their sign-in demands.
+4. **Per-app identity** is the X11 `WM_CLASS`, not a bundle ID, and is unavailable on Wayland.
+5. **Updates** are checked against the signed manifest; a new version arrives as a new package.
+6. **Icons on `@open` rows** cannot be done: IBus's lookup table carries text only.

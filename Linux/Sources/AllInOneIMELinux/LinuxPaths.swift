@@ -10,8 +10,9 @@ public enum LinuxPaths {
         CorePaths.configDir.appendingPathComponent("linux-defaults.json")
     }
 
-    /// Where a shell that keeps files of its own puts them (nothing does yet): `$XDG_DATA_HOME/allinoneime`.
-    public static var dataDir: URL { CorePaths.dataDir.appendingPathComponent("allinoneime", isDirectory: true) }
+    /// Where the shell's own files live: the core's data directory itself (`$XDG_DATA_HOME/allinoneime`
+    /// — `CorePaths.dataDir` already ends in `allinoneime`; appending it again nested a second one).
+    public static var dataDir: URL { CorePaths.dataDir }
 
     /// `@note`'s own folder on Linux (the shell's destination for Notes, where the Mac's is Apple
     /// Notes): the core's data directory's `notes`, beside the clipboard history's file.

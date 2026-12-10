@@ -1,0 +1,383 @@
+import AllInOneIMECore
+import Foundation
+import Glibc
+
+/// What a clipboard read found. `empty` and `failed` are different facts: an empty clipboard is
+/// a change to record as such, a tool that timed out or died is not — the history recorder keeps
+/// its last-seen state across a failure instead of mistaking it for a cleared clipboard.
+public enum ClipboardRead<Value> {
+    case value(Value)
+    case empty
+    /// The clipboard is marked concealed/transient (a password manager's copy): never recorded,
+    /// never handed to a session.
+    case concealed
+    case failed
+    /// More than the shell will read: not recorded, and not mistaken for empty.
+    case tooLarge
+}
+
+extension ClipboardRead: Sendable where Value: Sendable {}
+
+/// The clipboard (`SessionOutput.copy`, and the reads clipboard history answers with), the desktop's way for
+/// a process with no window of its own: `wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on X11, whichever is
+/// installed. Writing feeds the text on the tool's standard input; reading takes its standard output.
+///
+/// Writes never run on the caller's thread (the engine's): they are queued, fed with `SIGPIPE`
+/// ignored (a tool that exits early must not kill the input method), waited out with a timeout,
+/// and their exit status is reported to the completion — a copy that didn't land is said, not
+/// assumed. Reads are bounded in size and time the same way.
+public enum LinuxClipboard {
+    /// How long a clipboard tool may take before it is ended and the attempt called failed.
+    static let toolTimeout: TimeInterval = 3
+    /// The most text read in one look (the history keeps 100k characters; a megabyte of UTF-8 is
+    /// past any of it, and reading more only to throw it away is the cost this bounds).
+    static let maxTextBytes = 1024 * 1024
+
+    private static let writeQueue = DispatchQueue(label: "allinoneime.clipboard-write", qos: .userInitiated)
+
+    /// `SIGPIPE` ignored once, for the process: writing to a clipboard tool that already exited
+    /// is an `EPIPE` to handle, never a signal that ends the engine.
+    private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
+
+    struct Tool: Equatable {
+        var path: String
+        var arguments: [String]
+    }
+
+    /// The tools for one job, the session's own display first, the other display's as fallback
+    /// where that display exists too (a Wayland session's XWayland clipboard, an X11 session
+    /// with a Wayland compositor beside it). A display the session doesn't have contributes
+    /// no tools: `wl-paste` with no compositor and `xclip` with no X server both fail in a
+    /// way that looks like an empty clipboard, and mistaking that for empty would hide the
+    /// other display's real content. With neither display named (a headless test), every
+    /// installed tool is a candidate, as before.
+    static func tools(wayland: [Tool], x11: [Tool],
+                      environment: [String: String] = ProcessInfo.processInfo.environment) -> [Tool] {
+        let hasWayland = environment["WAYLAND_DISPLAY"]?.isEmpty == false
+        let hasX11 = environment["DISPLAY"]?.isEmpty == false
+        let ordered: [Tool]
+        switch (hasWayland, hasX11) {
+        case (true, true): ordered = wayland + x11
+        case (true, false): ordered = wayland
+        case (false, true): ordered = x11
+        case (false, false): ordered = wayland + x11
+        }
+        return ordered.filter { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    private static var writeTextTools: [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-copy", arguments: [])],
+              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-selection", "clipboard"]),
+                    Tool(path: "/usr/bin/xsel", arguments: ["--clipboard", "--input"])])
+    }
+
+    private static var writeImageTools: [Tool] {
+        // No xsel: it cannot name a type, so a PNG fed to it lands as text and the paste is
+        // garbage — reported as no tool instead of a false success.
+        tools(wayland: [Tool(path: "/usr/bin/wl-copy", arguments: ["--type", "image/png"])],
+              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-selection", "clipboard", "-t", "image/png"])])
+    }
+
+    private static var readTextTools: [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--no-newline"])],
+              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard"]),
+                    Tool(path: "/usr/bin/xsel", arguments: ["--clipboard", "--output"])])
+    }
+
+    private static var readImageTools: [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--type", "image/png"])],
+              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "image/png"])])
+    }
+
+    private static var targetTools: [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--list-types"])],
+              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "TARGETS"])])
+    }
+
+    /// Whether any tool can read the clipboard here (the history's honest state asks).
+    public static var canRead: Bool { !readTextTools.isEmpty }
+
+    /// Whether a tool can list the offered types — the concealed check's tool.
+    /// xsel alone cannot: a history that cannot tell a password manager's copy
+    /// from any other does not record at all (the recorder's rule), rather than
+    /// record concealed copies it had no way to see.
+    public static var canListTargets: Bool { !targetTools.isEmpty }
+
+    /// The offer after a read, checked against the offer before it: the targets
+    /// query and the read are not atomic, so a copy that landed between them —
+    /// a password manager's, say — must not be handed over under the earlier
+    /// offer's clean bill. Concealed now: concealed. Changed at all: failed
+    /// (the next look reads the new offer whole). Unchanged: the read stands.
+    static func recheck<Value>(_ read: ClipboardRead<Value>, before: [String]?,
+                               after: [String]?) -> ClipboardRead<Value> {
+        guard let before else { return read }
+        guard let after else { return .failed }
+        if isConcealed(after) { return .concealed }
+        return Set(after) == Set(before) ? read : .failed
+    }
+
+    // MARK: Writing
+
+    /// Puts `text` on the clipboard, off the caller's thread; `completion` hears whether it
+    /// landed (a tool ran and exited cleanly) on the write queue.
+    public static func set(_ text: String, completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        write(Data(text.utf8), tools: writeTextTools, completion: completion)
+    }
+
+    /// Puts an image on the clipboard (a kept history image's paste, `PlatformAction.pasteImage`):
+    /// the same tools, fed the PNG with its type named. The app pastes it with its own ⌃V after —
+    /// IBus gives an engine no way to post that key.
+    public static func setImage(_ data: Data, completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        write(data, tools: writeImageTools, completion: completion)
+    }
+
+    private static func write(_ data: Data, tools: [Tool], completion: @escaping @Sendable (Bool) -> Void) {
+        _ = ignoreSIGPIPE
+        writeQueue.async {
+            for tool in tools {
+                let result = run(tool, input: data, outputLimit: 0)
+                if result.status == 0 { completion(true); return }
+            }
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: no clipboard tool accepted the copy\n".utf8))
+            completion(false)
+        }
+    }
+
+    // MARK: Reading
+
+    /// The clipboard's offered types (`TARGETS` / `--list-types`), or nil when no tool can say
+    /// (xsel alone, or the query failed). One spawn answers three questions for the recorder:
+    /// is this copy concealed, does it hold an image worth reading, and has the offer changed.
+    public static func targets() -> [String]? {
+        for tool in targetTools {
+            let result = run(tool, input: nil, outputLimit: 64 * 1024)
+            guard result.status == 0, let text = String(data: result.output, encoding: .utf8) else { continue }
+            return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+        }
+        return nil
+    }
+
+    /// Whether an offered type marks the copy as not for keeping: KDE's password-manager hint,
+    /// and the concealed/transient types password managers offer on the other desktops.
+    public static func isConcealedTarget(_ target: String) -> Bool {
+        let lowered = target.lowercased()
+        return lowered.contains("passwordmanagerhint") || lowered.contains("concealed")
+            || lowered.contains("transienttype") || lowered == "x-kde-passwordmanagerhint"
+    }
+
+    public static func isConcealed(_ targets: [String]) -> Bool {
+        targets.contains(where: isConcealedTarget)
+    }
+
+    /// The clipboard's text now. Waits for its tool (bounded), so it runs only where waiting is
+    /// allowed: the history recorder's own thread, and the background queue the bridge answers a
+    /// clipboard read from — never the engine's main thread (the core's rule 6).
+    public static func readText() -> ClipboardRead<String> {
+        let before = targets()
+        if let before, isConcealed(before) { return .concealed }
+        return recheck(readTextUnchecked(), before: before, after: targets())
+    }
+
+    /// `readText` without the concealed check, for a caller that already holds the targets.
+    public static func readTextUnchecked() -> ClipboardRead<String> {
+        var sawEmpty = false
+        for tool in readTextTools {
+            let result = run(tool, input: nil, outputLimit: maxTextBytes)
+            if result.tooLarge { return .tooLarge }
+            if result.failed { continue }
+            // A nonzero exit is "no selection / no text target" on this display — the other
+            // display's tool still gets its turn before empty is answered.
+            guard result.status == 0 else { sawEmpty = true; continue }
+            guard let text = String(data: result.output, encoding: .utf8) else { sawEmpty = true; continue }
+            if !text.isEmpty { return .value(text) }
+            sawEmpty = true
+        }
+        return sawEmpty ? .empty : .failed
+    }
+
+    /// The clipboard's image now (its PNG). Waits for its tool, like `readText`.
+    public static func readImage() -> ClipboardRead<Data> {
+        let before = targets()
+        if let before {
+            if isConcealed(before) { return .concealed }
+            guard before.contains("image/png") else { return .empty }
+        }
+        return recheck(readImageUnchecked(), before: before, after: targets())
+    }
+
+    /// `readImage` without the targets check, for a caller that already holds them.
+    public static func readImageUnchecked() -> ClipboardRead<Data> {
+        var sawEmpty = false
+        for tool in readImageTools {
+            let result = run(tool, input: nil, outputLimit: ClipboardHistoryImage.maxBytes)
+            if result.tooLarge { return .tooLarge }
+            if result.failed { continue }
+            guard result.status == 0, LinuxPNG.isPNG(result.output) else { sawEmpty = true; continue }
+            return .value(result.output)
+        }
+        return sawEmpty ? .empty : .failed
+    }
+
+    /// `readText` on a background queue, the answer handed back on it: how the bridge answers the
+    /// session's clipboard reads without blocking the engine's thread. A concealed copy answers
+    /// as nothing — a password on the clipboard is not the session's to read.
+    public static func readTextAsync(_ answer: @escaping @Sendable (ClipboardContent) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            if case let .value(text) = readText() { answer(.text(text)) } else { answer(.none) }
+        }
+    }
+
+    /// The clipboard as the session reads it: an image where it holds one (a screenshot copied is
+    /// the image, as the Mac's read answers it), else its text, else nothing. Background queue, as
+    /// `readTextAsync` is; a concealed copy is nothing, as above.
+    public static func readContentAsync(_ answer: @escaping @Sendable (ClipboardContent) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let before = targets() {
+                if isConcealed(before) { answer(.none); return }
+                // Read, then recheck the offer (see `recheck`): what changed
+                // under the read is not handed over.
+                if before.contains("image/png") {
+                    if case let .value(image) = recheck(readImageUnchecked(), before: before,
+                                                         after: targets()) {
+                        answer(.image(image)); return
+                    }
+                }
+                if case let .value(text) = recheck(readTextUnchecked(), before: before,
+                                                    after: targets()) {
+                    answer(.text(text)); return
+                }
+                answer(.none); return
+            }
+            if case let .value(image) = readImageUnchecked() { answer(.image(image)); return }
+            if case let .value(text) = readTextUnchecked() { answer(.text(text)); return }
+            answer(.none)
+        }
+    }
+
+    // MARK: Running a tool
+
+    private struct ToolResult {
+        var status: Int32 = -1
+        var output = Data()
+        /// The tool couldn't be started, died by a signal, or outlived its timeout.
+        var failed = false
+        var tooLarge = false
+    }
+
+    /// One tool, waited out with bounds: `input` fed on a side queue (a full pipe must not hold
+    /// the wait), output read up to `outputLimit` (past it the tool is ended and `tooLarge`
+    /// said), the whole run ended at `toolTimeout`. The caller is never the engine's thread.
+    private static func run(_ tool: Tool, input: Data?, outputLimit: Int) -> ToolResult {
+        _ = ignoreSIGPIPE
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool.path)
+        process.arguments = tool.arguments
+        let inputPipe = Pipe()
+        let outputPipe = Pipe()
+        process.standardInput = input == nil ? FileHandle.nullDevice : inputPipe
+        process.standardOutput = outputLimit > 0 ? outputPipe : FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return ToolResult(failed: true)
+        }
+        if let input {
+            let handle = inputPipe.fileHandleForWriting
+            DispatchQueue.global(qos: .userInitiated).async {
+                writeAll(input, to: handle.fileDescriptor)
+                try? handle.close()
+            }
+        }
+        var result = ToolResult()
+        if outputLimit > 0 {
+            let read = readBounded(outputPipe.fileHandleForReading, limit: outputLimit,
+                                   process: process)
+            result.output = read.data
+            result.tooLarge = read.tooLarge
+        }
+        let exited = wait(process, timeout: toolTimeout)
+        result.failed = !exited || process.terminationReason == .uncaughtSignal
+        result.status = exited ? process.terminationStatus : -1
+        return result
+    }
+
+    /// `data` written whole, `EPIPE` and friends simply ending the write (the tool is gone; its
+    /// exit status says so). Raw `write`, so no Foundation exception can take the engine down.
+    private static func writeAll(_ data: Data, to fd: Int32) {
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            var written = 0
+            while written < data.count {
+                let count = Glibc.write(fd, base.advanced(by: written), data.count - written)
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    return
+                }
+                written += count
+            }
+        }
+    }
+
+    /// Output up to `limit` bytes; past it, the tool is ended and `tooLarge` said. Reading and
+    /// the timeout run together: a tool that prints nothing and hangs is ended by `wait`'s
+    /// deadline via the read's own poll.
+    private static func readBounded(_ handle: FileHandle, limit: Int,
+                                    process: Process) -> (data: Data, tooLarge: Bool) {
+        var data = Data()
+        let fd = handle.fileDescriptor
+        let deadline = Date().addingTimeInterval(toolTimeout)
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count <= limit {
+            var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let remaining = max(0, Int(deadline.timeIntervalSinceNow * 1000))
+            let ready = poll(&pollFD, 1, Int32(min(remaining, 250)))
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if ready == 0 {
+                if Date() >= deadline { process.terminate(); break }
+                if !process.isRunning { break }
+                continue
+            }
+            let wanted = min(buffer.count, limit + 1 - data.count)
+            let count = buffer.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress, wanted) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if count == 0 { break }
+            data.append(buffer, count: count)
+        }
+        if data.count > limit {
+            process.terminate()
+            return (Data(), true)
+        }
+        return (data, false)
+    }
+
+    /// Waits for the tool, ending it at the timeout (terminate, then kill): a clipboard owner
+    /// that never answers must not hold the recorder — or a copy — forever.
+    private static func wait(_ process: Process, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning {
+            if Date() >= deadline {
+                process.terminate()
+                let grace = Date().addingTimeInterval(0.5)
+                while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.01) }
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                process.waitUntilExit()
+                return false
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        process.waitUntilExit()
+        return true
+    }
+}
+
+/// A PNG's facts, read from its own bytes: the shell keeps clipboard images as PNG (what `xclip`
+/// serves for a screenshot), and the history's rows want the size the data itself states.

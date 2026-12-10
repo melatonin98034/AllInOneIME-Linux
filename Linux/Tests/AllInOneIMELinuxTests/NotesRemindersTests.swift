@@ -114,6 +114,7 @@ import Testing
         LinuxReminders.add(draft("Call Alex", due: Date(timeIntervalSince1970: 1_700_000_000)), to: store,
                            notify: { title, body in box.withLock { $0.append((title, body)) } })
         #expect(store.all().map(\.title) == ["Call Alex"])
-        #expect(box.withLock { $0 }.map(\.1) == ["Call Alex"])  // the notification's body is the reminder
+        // The notification is generic: the reminder's own text never travels in notify-send's argv.
+        #expect(box.withLock { $0 }.map(\.1) == [tr("提醒已保存", "Reminder saved")])
     }
 }

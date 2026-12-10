@@ -3,15 +3,24 @@
 Two ways in:
 
 - **The .deb** (this folder's `build-deb.sh`): one package with the engine, the settings tool and
-  window, rime-ice's data, and — because this platform has no packages for them — librime 1.16.1 and
-  the Swift runtime, carried under `/usr/lib/allinoneime`. Its `Depends` are the distro's own
-  libraries. Voice assets are not in it; they are a second, optional package (see below).
+  window, rime-ice's data plus Quick's staged files (rime-quick/rime-cangjie/rime-essay, so Quick
+  types from the package alone), and — because this platform has no packages for them — librime
+  1.16.1 (its lua/octagram/predict plugins linked into the one `.so`) and the Swift runtime, carried
+  under `/usr/lib/allinoneime` with `$ORIGIN`-relative rpaths. Its `Depends` are the distro's own
+  libraries and the runtime tools the shell shells out to (`ibus-gtk3`, `alsa-utils`,
+  `libsecret-tools`, `wl-clipboard`, `xdg-utils`, `xclip`, `libnotify-bin`, …); third-party
+  notices ship in `/usr/share/doc/allinoneime/`. Voice assets are not in it; they are a second,
+  optional package (see below). The build shows its output, fails if the rime data is missing, and
+  asserts the staged tree and the finished package with `check-package.sh` before reporting
+  success — a package without schemas once shipped behind a log note.
 - **The voice .deb** (this folder's `build-voice-deb.sh`): a separate `allinoneime-voice` package
   carrying only the dictation assets — whisper.cpp's `whisper-cli` and the `ggml-small.bin` model —
   under `/usr/share/allinoneime/voice/`. Separate purely because of its size (~488 MB of model
   against the main package's ~64 MB).
 - **From source** (`install.sh` / `uninstall.sh` here): the IBus Makefile's `make install`, for a
   machine where the toolchain and librime are already built (the acceptance machine's route).
+  `uninstall.sh` removes exactly `installed-files.txt` — never the voice package's
+  `/usr/share/allinoneime/voice`, and the from-source voice assets only with `PURGE_VOICE=1`.
 
 ## Install the .deb
 
@@ -51,9 +60,10 @@ are not in the main package — they ship as a second package, `allinoneime-voic
 
 - `/usr/share/allinoneime/voice/whisper-cli` — the whisper.cpp binary, statically linked against
   whisper/ggml, so its `Depends` are only the system `libc6`, `libstdc++6` and `libgomp1`.
-- `/usr/share/allinoneime/voice/ggml-small.bin` — the speech model (~488 MB; the build checks the
-  staged file is in the 400–600 MB range, that `whisper-cli`'s `ldd` has no `not found`, and prints
-  both files' sha256).
+- `/usr/share/allinoneime/voice/ggml-small.bin` — the speech model (~488 MB; the build verifies
+  its SHA-256 against the pinned value before staging — `WHISPER_MODEL_SHA256` overrides only for a
+  model rebuilt on purpose — checks the 400–600 MB range, and that `whisper-cli`'s `ldd` has no
+  `not found` without `LD_LIBRARY_PATH`).
 
 ```sh
 sudo dpkg -i allinoneime-voice_0.7.7_amd64.deb   # enable dictation
@@ -82,7 +92,17 @@ Linux/packaging/build-voice-deb.sh    # writes Linux/packaging/out/allinoneime-v
 `WHISPER_CLI` and `WHISPER_MODEL`). It stages under `out/`, not `/tmp` — the model alone is bigger
 than a small tmpfs. Compressing ~488 MB takes a few minutes on a slow machine; that is normal.
 
-It expects what the acceptance machine has: the Swift 6.4 toolchain, librime 1.16.1 built and
-installed under `/usr/local`, the rime-ice release unpacked at the IBus Makefile's `RIME_ICE_DIR`,
-and `patchelf`. The package is built for this machine's architecture and Ubuntu's library
+The two `.deb` files currently in `out/` (0.7.7, built 2026-12-10) are the rebuilt packages
+awaiting a fresh clean-state install verification (PARITY.md gap 13): their contents are asserted
+by `check-package.sh`, but they are not yet clean-state-verified and are not release artifacts.
+
+It expects what the acceptance machine has: the Swift 6.4 toolchain, librime 1.16.1 built under
+`~/workspace/rime-build` (the rime-ice/quick/cangjie/essay data beside it; `RIME_BUILD_DIR` and
+friends override, and `PKG_CONFIG_PATH` must let pkg-config find `rime`), and `patchelf` (the
+build stops without it). The package is built for this machine's architecture — the build checks
+`uname -m` against dpkg's architecture name and refuses a mismatch — and Ubuntu's library
 versions; another distro wants its `Depends` re-checked against its own.
+
+`check-package.sh` can also be run by hand: bare for the source-tree agreements (manifest ↔
+Makefile ↔ component XML), or pointed at a staged tree or a built `.deb` for the full contents
+assertions.

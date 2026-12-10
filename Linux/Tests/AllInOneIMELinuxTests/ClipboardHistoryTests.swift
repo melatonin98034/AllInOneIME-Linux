@@ -44,7 +44,9 @@ import Testing
         var config = Config.default
         let store: ClipboardHistoryStore
         lazy var recorder = LinuxClipboardRecorder(
-            store: store, read: { [weak self] in self?.clipboard },
+            store: store,
+            read: { [weak self] in self?.clipboard.map { ClipboardRead.value($0) } ?? .empty },
+            readImage: { .empty }, targets: { ["text/plain"] }, canRead: { true },
             loadConfig: { [weak self] in self?.config ?? .default }, now: { Date(timeIntervalSince1970: 500) })
 
         init() { store = ClipboardHistoryStore(
@@ -88,7 +90,9 @@ import Testing
         let t0 = Date(timeIntervalSince1970: 2_000)
         store.record(text: "beta text", at: t0, keeping: 20)
         store.record(text: "gamma text", at: t0.addingTimeInterval(10), keeping: 20)
-        let recorder = LinuxClipboardRecorder(store: store, read: { "alpha text" },
+        let recorder = LinuxClipboardRecorder(store: store, read: { .value("alpha text") },
+                                              readImage: { .empty }, targets: { ["text/plain"] },
+                                              canRead: { true },
                                               loadConfig: { .default }, now: { t0 })
         recorder.pollOnce()  // the watch's current clipboard: "alpha text", not the history's newest
 

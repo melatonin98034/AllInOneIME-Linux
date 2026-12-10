@@ -1,5 +1,8 @@
 import AllInOneIMECore
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// `@open`'s content search on Linux: what the Mac's full search reads through Spotlight, kept here as
 /// a bounded in-memory index of the home folder's text files, rebuilt with the name index (the same
@@ -9,7 +12,13 @@ import Foundation
 /// - only files whose extension names text (the list below) — no binaries, no documents' internals;
 /// - at most `maxFileBytes` a file, at most `maxFiles` files, at most `maxTotalBytes` of text in all;
 /// - the name index's own exclusions hold (`FileSearchRanking.isNoise`: caches, packages, build
-///   output), and a file that isn't UTF-8 text is left out.
+///   output), and a file that isn't UTF-8 text is left out;
+/// - nothing hidden, and nothing of this shell's own (its config and data directories: the config,
+///   the clipboard history, the reminders and the notes are the user's private store, never
+///   `@open` content) — by the path as walked and by the path it resolves to;
+/// - no symlink is followed and only a regular file is read, opened once and read up to the bound
+///   from that descriptor: a FIFO can't hold the build open, and a file growing between a size
+///   check and the read can't grow the index past its bound.
 ///
 /// A match is every keyword a word in the file's text, case and accents folded — the semantics of the
 /// core's `FileSearchRanking.contentPredicate`, answered from memory instead of a predicate.
@@ -24,10 +33,30 @@ final class LinuxContentIndex: @unchecked Sendable {
     static let maxFiles = 20_000
     static let maxTotalBytes = 128 * 1024 * 1024
 
-    /// Path → its text, folded once at build time (a query then folds only its keywords).
+    /// Path → its text, folded once at build time (a query then folds only its keywords). Built
+    /// into a fresh dictionary and swapped in under the lock; a query copies the reference under
+    /// the lock and filters its snapshot, so a rebuild never races a search.
     private var texts: [String: String] = [:]
+    private let lock = NSLock()
+    /// The directories never indexed, standardized: this shell's own config and data.
+    private let excludedDirectories: [String]
+    /// Where content may live, resolved: a path that resolves outside it (a symlinked folder
+    /// escaping the home folder) is not indexed, however plain its walked name looks.
+    private let homeDirectory: String
 
-    var count: Int { texts.count }
+    init(excludedDirectories: [URL] = [CorePaths.configDir, CorePaths.dataDir, LinuxPaths.dataDir],
+         homeDirectory: URL = CorePaths.home) {
+        self.excludedDirectories = excludedDirectories.map {
+            $0.standardizedFileURL.resolvingSymlinksInPath().path
+        }
+        self.homeDirectory = homeDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return texts.count
+    }
 
     /// Reads the eligible files of the name index's walk. Files are read in the walk's order until a
     /// bound is met; what is left out by a bound stays findable by name, as before this index existed.
@@ -39,21 +68,73 @@ final class LinuxContentIndex: @unchecked Sendable {
             let url = URL(fileURLWithPath: file.path)
             guard Self.textExtensions.contains(url.pathExtension.lowercased()),
                   !FileSearchRanking.isNoise(file.path),
-                  let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]),
-                  values.isDirectory != true, let size = values.fileSize, size <= Self.maxFileBytes,
-                  let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8)
+                  !isExcluded(file.path),
+                  let data = Self.readBounded(file.path, limit: Self.maxFileBytes),
+                  total + data.count <= Self.maxTotalBytes,
+                  let text = String(data: data, encoding: .utf8)
             else { continue }
             built[file.path] = Self.folded(text)
             total += data.count
         }
+        lock.lock()
         texts = built
+        lock.unlock()
     }
 
     /// The paths whose text holds every keyword (folded), in no order — the core ranks them.
     func paths(matching keywords: [String]) -> [String] {
         let folded = keywords.map { Self.folded($0) }.filter { !$0.isEmpty }
         guard !folded.isEmpty else { return [] }
-        return texts.filter { _, text in folded.allSatisfy { text.contains($0) } }.map(\.key)
+        lock.lock()
+        let snapshot = texts
+        lock.unlock()
+        return snapshot.filter { _, text in folded.allSatisfy { text.contains($0) } }.map(\.key)
+    }
+
+    /// Whether `path` is hidden (any component) or inside one of this shell's own directories —
+    /// checked on the path as walked and on where it resolves, so a symlinked folder can't smuggle
+    /// the config or the clipboard history in under a plain name.
+    private func isExcluded(_ path: String) -> Bool {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        for candidate in [standardized, resolved]
+        where candidate.split(separator: "/").contains(where: { $0.hasPrefix(".") && $0 != "." }) {
+            return true
+        }
+        if excludedDirectories.contains(where: { directory in
+            standardized == directory || standardized.hasPrefix(directory + "/")
+                || resolved == directory || resolved.hasPrefix(directory + "/")
+        }) { return true }
+        // A symlink somewhere in the path moved the file: it stays indexable only where it still
+        // resolves inside the home folder (the home folder itself may be a symlink).
+        return resolved != standardized
+            && resolved != homeDirectory && !resolved.hasPrefix(homeDirectory + "/")
+    }
+
+    /// A regular file's bytes, at most `limit`, from one descriptor: `O_NOFOLLOW` refuses a
+    /// symlink, the `fstat` refuses anything that isn't a regular file (a FIFO, a device), and
+    /// the read stops one byte past the limit — a file over it, or grown over it since the walk,
+    /// is left out whole rather than indexed in part.
+    static func readBounded(_ path: String, limit: Int) -> Data? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size <= limit else { return nil }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count <= limit {
+            let wanted = min(buffer.count, limit + 1 - data.count)
+            let read = buffer.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress, wanted) }
+            if read < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if read == 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data.count <= limit ? data : nil
     }
 
     static func folded(_ text: String) -> String {

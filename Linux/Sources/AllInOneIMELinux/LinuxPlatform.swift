@@ -1,5 +1,8 @@
 import AllInOneIMECore
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 extension Platform {
     /// Linux's: the core's neutral defaults where they already fit (QuickJS for scripts, Foundation's process
@@ -63,156 +66,108 @@ public struct LocaleUserLanguages: UserLanguages {
 /// run (the core's `FileOpenPolicy`, at this shell's seam), and everything else goes to `xdg-open`.
 /// False when the tool for the job is missing.
 public enum LinuxOpen {
+    /// The folders an installed app's `.desktop` entry lives in (XDG applications dirs, plus
+    /// Flatpak's and snap's exports): the only `.desktop` files `gio launch` may run. An entry
+    /// found anywhere else — a download, a document folder the content search walked — is a
+    /// program a file asks to run, and launching it from `@open` would run whatever it names
+    /// without the user ever installing it; those are shown in their folder instead.
+    public static func desktopDirectories(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                          home: String = CorePaths.home.path) -> [String] {
+        let dataHome = environment["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? home + "/.local/share"
+        let dataDirs = (environment["XDG_DATA_DIRS"].flatMap { $0.isEmpty ? nil : $0 }
+                        ?? "/usr/local/share:/usr/share")
+            .split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+        return [dataHome + "/applications"]
+            + dataDirs.map { $0 + "/applications" }
+            + ["/var/lib/flatpak/exports/share/applications",
+               home + "/.local/share/flatpak/exports/share/applications",
+               "/var/lib/snapd/desktop/applications"]
+    }
+
+    /// Whether `item` is a `.desktop` entry in one of `desktopDirectories` — launchable.
+    /// The path as named must stand in one, and so must the path it resolves to:
+    /// a symlink planted in an applications folder pointing at a downloaded
+    /// `.desktop` elsewhere is that elsewhere file, not an installed entry,
+    /// and launching it would run whatever it names. Flatpak's exports are the
+    /// one legitimate shape of that link (the exports folder's entries link
+    /// into each app's own export folder), and snap's likewise, so a resolved
+    /// path inside those export trees counts as installed.
+    public static func isLaunchableDesktop(_ item: String,
+                                           environment: [String: String] = ProcessInfo.processInfo.environment,
+                                           home: String = CorePaths.home.path) -> Bool {
+        guard item.hasSuffix(".desktop") else { return false }
+        let directories = desktopDirectories(environment: environment, home: home)
+        func inside(_ path: String) -> Bool {
+            directories.contains { path.hasPrefix(($0 as NSString).standardizingPath + "/") }
+        }
+        let path = (item as NSString).standardizingPath
+        guard inside(path) else { return false }
+        let resolved = URL(fileURLWithPath: item).resolvingSymlinksInPath().path
+        if resolved == path || inside(resolved) { return true }
+        return isExportedDesktop(resolved, home: home)
+    }
+
+    /// A flatpak/snap export tree's `.desktop`: `…/flatpak/app/<id>/…/export/share/applications/…`
+    /// under the system or user flatpak root, or snap's desktop folder.
+    static func isExportedDesktop(_ resolved: String, home: String) -> Bool {
+        let flatpakRoots = ["/var/lib/flatpak/app/", home + "/.local/share/flatpak/app/"]
+        if flatpakRoots.contains(where: { resolved.hasPrefix($0) }),
+           resolved.contains("/export/share/applications/") {
+            return true
+        }
+        return resolved.hasPrefix("/var/lib/snapd/desktop/applications/")
+            || resolved.hasPrefix(home + "/snap/")
+                && resolved.contains("/desktop/applications/")
+    }
+
+    /// `item` as `xdg-open` may take it: it has no `--` separator (it refuses one), so a
+    /// relative name starting with `-` would be read as its option — `./` makes it a path.
+    static func xdgOpenArgument(_ item: String) -> String {
+        item.hasPrefix("-") ? "./" + item : item
+    }
+
+    @discardableResult
     public static func open(_ item: String) -> Bool {
         if item.hasSuffix(".desktop") {
-            return run("/usr/bin/gio", ["launch", item])
+            guard isLaunchableDesktop(item) else {
+                log("refused to launch a .desktop file outside the applications folders; showing its folder")
+                return run("/usr/bin/xdg-open", [xdgOpenArgument((item as NSString).deletingLastPathComponent)])
+            }
+            // `--`: a path starting with `-` is the file, never an option of gio's.
+            return run("/usr/bin/gio", ["launch", "--", item])
         }
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: item, isDirectory: &isDirectory), !isDirectory.boolValue,
            FileManager.default.isExecutableFile(atPath: item) {
-            return run("/usr/bin/xdg-open", [(item as NSString).deletingLastPathComponent])
+            return run("/usr/bin/xdg-open", [xdgOpenArgument((item as NSString).deletingLastPathComponent)])
         }
-        return run("/usr/bin/xdg-open", [item])
+        return run("/usr/bin/xdg-open", [xdgOpenArgument(item)])
     }
 
     private static func run(_ tool: String, _ arguments: [String]) -> Bool {
         let launcher = Platform.current.processes
-        guard launcher.canLaunch, FileManager.default.isExecutableFile(atPath: tool) else { return false }
+        guard launcher.canLaunch, FileManager.default.isExecutableFile(atPath: tool) else {
+            log("\((tool as NSString).lastPathComponent) isn't available to open with")
+            return false
+        }
         let spec = LaunchSpec(executable: URL(fileURLWithPath: tool), arguments: arguments,
                               standardInput: .null, standardOutput: .null, standardError: .null)
-        return (try? launcher.launch(spec)) != nil
+        do {
+            _ = try launcher.launch(spec)
+            return true
+        } catch {
+            // The item itself is never logged (it can be a private path or address).
+            log("\((tool as NSString).lastPathComponent) couldn't be started: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private static func log(_ message: String) {
+        FileHandle.standardError.write(Data("allinoneime-linux: \(message)\n".utf8))
     }
 }
 
-/// The clipboard (`SessionOutput.copy`, and the reads clipboard history answers with), the desktop's way for
-/// a process with no window of its own: `wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on X11, whichever is
-/// installed. Writing feeds the text on the tool's standard input; reading takes its standard output.
-public enum LinuxClipboard {
-    public static func set(_ text: String) -> Bool {
-        let environment = ProcessInfo.processInfo.environment
-        let tools = environment["WAYLAND_DISPLAY"] != nil
-            ? ["/usr/bin/wl-copy"] : ["/usr/bin/xclip", "/usr/bin/xsel"]
-        let arguments: (String) -> [String] = { path in
-            path.hasSuffix("xclip") ? ["-selection", "clipboard"] : path.hasSuffix("xsel") ? ["--clipboard", "--input"] : []
-        }
-        for path in tools where FileManager.default.isExecutableFile(atPath: path) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments(path)
-            let pipe = Pipe()
-            process.standardInput = pipe
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-            } catch {
-                continue
-            }
-            pipe.fileHandleForWriting.write(Data(text.utf8))
-            try? pipe.fileHandleForWriting.close()
-            // Not waited for: both tools fork and hold the selection themselves, and a shell never blocks the
-            // session's thread on a process (the core's rule for shells too).
-            return true
-        }
-        return false
-    }
-
-    /// The clipboard's text now, or nil when it holds none (or no tool can read it). This waits for the tool,
-    /// so it runs only where waiting is allowed: the history recorder's own thread, and the background queue
-    /// the bridge answers a clipboard read from — never the engine's main thread (the core's rule 6).
-    public static func readText() -> String? {
-        let environment = ProcessInfo.processInfo.environment
-        let tools: [(path: String, arguments: [String])] = environment["WAYLAND_DISPLAY"] != nil
-            ? [("/usr/bin/wl-paste", ["--no-newline"])]
-            : [("/usr/bin/xclip", ["-o", "-selection", "clipboard"]), ("/usr/bin/xsel", ["--clipboard", "--output"])]
-        for tool in tools where FileManager.default.isExecutableFile(atPath: tool.path) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: tool.path)
-            process.arguments = tool.arguments
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { continue }
-            // Read before waiting: a full pipe would otherwise hold the tool open.
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { continue }
-            return String(data: data, encoding: .utf8)
-        }
-        return nil
-    }
-
-    /// `readText` on a background queue, the answer handed back on it: how the bridge answers the session's
-    /// clipboard reads without blocking the engine's thread.
-    public static func readTextAsync(_ answer: @escaping @Sendable (ClipboardContent) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard let text = readText(), !text.isEmpty else { answer(.none); return }
-            answer(.text(text))
-        }
-    }
-
-    /// Puts an image on the clipboard (a kept history image's paste, `PlatformAction.pasteImage`):
-    /// the same tools, fed the PNG with its type named. The app pastes it with its own ⌃V after —
-    /// IBus gives an engine no way to post that key.
-    public static func setImage(_ data: Data) -> Bool {
-        let environment = ProcessInfo.processInfo.environment
-        let tools: [(path: String, arguments: [String])] = environment["WAYLAND_DISPLAY"] != nil
-            ? [("/usr/bin/wl-copy", ["--type", "image/png"])]
-            : [("/usr/bin/xclip", ["-selection", "clipboard", "-t", "image/png"]),
-               ("/usr/bin/xsel", ["--clipboard", "--input"])]
-        for tool in tools where FileManager.default.isExecutableFile(atPath: tool.path) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: tool.path)
-            process.arguments = tool.arguments
-            let pipe = Pipe()
-            process.standardInput = pipe
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { continue }
-            pipe.fileHandleForWriting.write(data)
-            try? pipe.fileHandleForWriting.close()
-            return true
-        }
-        return false
-    }
-
-    /// The clipboard's image now (its PNG), or nil when it holds none. Waits for its tool, like
-    /// `readText`: the recorder's thread and the bridge's background queue only.
-    public static func readImage() -> Data? {
-        let environment = ProcessInfo.processInfo.environment
-        let tools: [(path: String, arguments: [String])] = environment["WAYLAND_DISPLAY"] != nil
-            ? [("/usr/bin/wl-paste", ["--type", "image/png"])]
-            : [("/usr/bin/xclip", ["-o", "-selection", "clipboard", "-t", "image/png"])]
-        for tool in tools where FileManager.default.isExecutableFile(atPath: tool.path) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: tool.path)
-            process.arguments = tool.arguments
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { continue }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0, LinuxPNG.isPNG(data) else { continue }
-            return data
-        }
-        return nil
-    }
-
-    /// The clipboard as the session reads it: an image where it holds one (a screenshot copied is
-    /// the image, as the Mac's read answers it), else its text, else nothing. Background queue, as
-    /// `readTextAsync` is.
-    public static func readContentAsync(_ answer: @escaping @Sendable (ClipboardContent) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            if let image = readImage() { answer(.image(image)); return }
-            guard let text = readText(), !text.isEmpty else { answer(.none); return }
-            answer(.text(text))
-        }
-    }
-}
-
-/// A PNG's facts, read from its own bytes: the shell keeps clipboard images as PNG (what `xclip`
-/// serves for a screenshot), and the history's rows want the size the data itself states.
 public enum LinuxPNG {
     /// The 8-byte signature every PNG starts with.
     public static func isPNG(_ data: Data) -> Bool {

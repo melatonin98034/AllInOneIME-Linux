@@ -1,6 +1,9 @@
 import AllInOneIMECore
 import CSecretService
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// The week's salt, kept apart from the counts as the core's rule asks (`WeekStats`): the Mac keeps it in its
 /// keychain; here it is the desktop's Secret Service, under its own service name, through the same C calls the
@@ -18,6 +21,11 @@ public enum LinuxWeekSalt {
         case held(Data)
         case none
         case unread
+        /// An item is there but isn't a salt this shell kept (not base64, not 32 bytes): it is
+        /// not "none" — treating it as none would mint a new salt and overwrite the item,
+        /// orphaning every app hash counted with whatever it was. It is kept as it stands,
+        /// like an unread one, until Forget All.
+        case invalid
     }
 
     /// The salt as the Secret Service holds it now, through `backend` (the desktop's, by default).
@@ -27,7 +35,7 @@ public enum LinuxWeekSalt {
         case .missing: return .none
         case let .value(text):
             // As the Mac reads its item: base64, and 32 bytes, else it is no salt it kept.
-            guard let data = Data(base64Encoded: text), data.count == 32 else { return .none }
+            guard let data = Data(base64Encoded: text), data.count == 32 else { return .invalid }
             return .held(data)
         }
     }
@@ -104,6 +112,13 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
     /// The engine's one store: every field's services share its counts, as the Mac's fields share theirs.
     public static let shared = LinuxWeekStatsStore()
 
+    /// The shared store made ready off the engine's path: its first making reads the salt from
+    /// the Secret Service and the counts from disk, which no field's creation should wait for
+    /// (review blocking 19). The shell's start asks for this; by the first field it is done.
+    public static func warmUp() {
+        DispatchQueue.global(qos: .utility).async { _ = shared }
+    }
+
     /// The counts: `SessionServices.weekStats` in every field.
     public let stats: WeekStats
     public let fileURL: URL
@@ -137,20 +152,32 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
         switch LinuxWeekSalt.read(backend: backend) {
         case let .held(data): salt = data
         case .none: break
-        case .unread: unread = true
+        case .unread, .invalid: unread = true
         }
         keptSalt = salt
         stats = WeekStats(now: now, calendar: calendar, salt: salt)
         if unread {
             stats.saltUnread()
-            log("the secret store couldn't read the apps' salt: the apps counted before are kept as they are, none is counted until the input method starts again")
+            log("the secret store's apps' salt couldn't be read (or isn't a salt this shell kept): the apps counted before are kept as they are, none is counted until the input method starts again")
         }
         // What was kept: one of an earlier version, or that carries its salt, is written again soon in this
         // one (the salt to the keyring first, then out of the file).
         var again = false
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+        // Through `readStoreFile`, as every other store reads (batch 7 S2):
+        // an unbounded `Data(contentsOf:)` hangs on a FIFO standing at the
+        // name and reads a huge file whole, and a directory there was moved
+        // aside whole by `setAside`. Unreadable is not corrupt: it is left
+        // exactly as it stands and never written over (`mayWrite` false;
+        // Forget All still clears it, as it clears a set-aside file).
+        switch LinuxPrivateFiles.readStoreFile(fileURL) {
+        case .missing:
+            break
+        case .unreadable:
+            mayWrite = false
+            log("usage.json is there but couldn't be read as a file (a directory, a FIFO, or past the size a store may be): left as it stands, nothing counted is kept this run")
+        case let .data(data):
             do {
-                again = try stats.restore(from: Data(contentsOf: fileURL))
+                again = try stats.restore(from: data)
             } catch {
                 setAside(error, day: WeekStats.key(now(), calendar: calendar))
             }
@@ -181,18 +208,31 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
 
     static let asidePrefix = "usage.json.unreadable-"
 
-    /// The counts written now if they changed (before the engine goes, and for tests), on the store's queue.
-    public func flush() {
+    /// The counts written soon if they changed, on the store's queue: the caller never waits
+    /// for the keyring or the file (a key's thread least of all). `completion`, where given,
+    /// is told on the store's queue once the write has landed or failed.
+    public func flush(completion: (@Sendable () -> Void)? = nil) {
+        writes.async { [self] in
+            try? writeIfChanged()
+            completion?()
+        }
+    }
+
+    /// `flush`, waited for: for a caller that is ending (the engine going away, a test) and
+    /// must know the counts are on disk before it goes. Never a key's thread.
+    public func flushAndWait() {
         writes.sync { try? writeIfChanged() }
     }
 
     /// Everything counted forgotten (Forget All): in memory before this returns, so that a count after it
-    /// is kept and a run that answers later isn't counted (`WeekStats.clearHistory`). Then on the store's
-    /// queue, after any write before it: the file deleted, those kept aside and the salt's item too, or the
-    /// file written with only what was counted since.
+    /// is kept and a run that answers later isn't counted (`WeekStats.clearHistory`), and on disk
+    /// before it returns too — the file deleted, those kept aside and the salt's item too, or the
+    /// file written with only what was counted since — so a process that ends right after (the
+    /// settings window closing, the engine going) cannot leave the forgotten counts behind.
+    /// A user action's call, never a key's.
     public func forgetAll() {
         stats.clearHistory()
-        writes.async { [self] in
+        writes.sync { [self] in
             do {
                 try writeIfChanged(forgetting: true)
             } catch {
@@ -232,7 +272,10 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
             }
             guard var data = kept else {
                 forgetSalt(always: forgetting)
-                if FileManager.default.fileExists(atPath: fileURL.path) { try FileManager.default.removeItem(at: fileURL) }
+                // Only a file (or a link) is removed: a directory standing at
+                // usage.json's name is not the counts file, and Forget All
+                // must not delete it whole (batch 7 S2's other half).
+                if Self.isRemovableFile(fileURL) { try FileManager.default.removeItem(at: fileURL) }
                 return
             }
             if let salt {
@@ -258,7 +301,8 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
                 refusedSalt = salt
                 log("the secret store didn't keep the apps' salt: the apps aren't counted until the input method starts again")
             }
-            forgetSalt(always: false)
+            // The salt already in the keyring stands: deleting it because its replacement was
+            // refused would orphan every hash counted with it, for nothing.
             return
         }
         keptSalt = salt
@@ -280,12 +324,23 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
         let folder = fileURL.deletingLastPathComponent()
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
         for name in names where name.hasPrefix(Self.asidePrefix) {
+            let aside = folder.appendingPathComponent(name)
+            guard Self.isRemovableFile(aside) else { continue }
             do {
-                try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+                try FileManager.default.removeItem(at: aside)
             } catch {
                 log("\(name) couldn't be deleted (\(String(describing: type(of: error))))")
             }
         }
+    }
+
+    /// A regular file or a symlink (never a directory, FIFO or device): the
+    /// only things this store deletes at its file's name.
+    private static func isRemovableFile(_ url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        let kind = info.st_mode & S_IFMT
+        return kind == S_IFREG || kind == S_IFLNK
     }
 
     private func log(_ what: String) {

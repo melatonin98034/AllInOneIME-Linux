@@ -12,7 +12,13 @@
 #ifndef AIOIME_SECRET_H
 #define AIOIME_SECRET_H
 
-/// Keeps `secret` under (service, account), replacing any item there, with its label and attributes.
+/// Keeps `secret` under (service, account), replacing any item there, with its label and attributes
+/// (a NULL comment/ending/saved leaves that attribute off the item). The replacement is stored
+/// before the old item is deleted. A failure before the store leaves the old key in place; a
+/// failure after it (the verification search, the cleanup, a restore) is reported in words that
+/// say which key is actually in effect, never as a save that simply didn't happen. Concurrent
+/// writers of one account are narrowed to last-in-`newest_item`-order wins (see the .c file);
+/// the Secret Service offers no transaction to close that window entirely.
 int aioime_secret_write(const char *service, const char *account, const char *secret, const char *label,
                         const char *comment, const char *ending, const char *saved, char **error_out);
 
@@ -22,7 +28,8 @@ int aioime_secret_read(const char *service, const char *account, char **secret_o
 /// Removes the item under (service, account) (1: there was none).
 int aioime_secret_clear(const char *service, const char *account, char **error_out);
 
-/// One item's attributes without its secret: label, comment, ending and saved as strings, and the
+/// One item's attributes without its secret: label, comment, ending and saved as strings (NULL
+/// for one the item doesn't carry — absent is not empty), and the
 /// created/modified stamps (kept as attributes by the write, the keyring's own being unreliable to read
 /// back through libsecret) as Unix seconds (-1: an item that doesn't carry them).
 int aioime_secret_attributes(const char *service, const char *account, char **label_out, char **comment_out,

@@ -67,28 +67,39 @@ import Testing
         #expect(launched.url.path == "/usr/bin/xfce4-terminal")
         #expect(Array(launched.arguments.prefix(2)) == ["--hold", "-x"])
         #expect(Array(launched.arguments.dropFirst(2).prefix(2)) == ["bash", "-lc"])
-        // The prompt is the last argument, quoted as one inert shell word, and a shell stays afterwards.
-        let script = try #require(launched.arguments.last)
-        #expect(script == "'claude' '--' 'it'\\''s $HOME `whoami`'; exec bash")
+        // The prompt is nowhere in argv: the script (the prompt one inert shell word, a shell
+        // staying afterwards) is in a private 0600 file argv only names.
+        #expect(!launched.arguments.joined(separator: " ").contains("whoami"))
+        let command = try #require(launched.arguments.last)
+        let path = try #require(command.split(separator: "'").dropFirst().first.map(String.init))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let script = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(script.hasPrefix("'claude' '--' 'it'\\''s $HOME `whoami`'; __aioime_status=$?"))
+        let mode = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
+        #expect(mode == 0o600)
     }
 
     @Test func eachTerminalGetsItsOwnArgumentStyle() {
-        let script = "'claude' '--' 'hi'; exec bash"
-        #expect(LinuxTerminalLauncher.argv(for: "gnome-terminal", script: script) == ["--", "bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "kgx", script: script) == ["--", "bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "konsole", script: script) == ["--hold", "-e", "bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "alacritty", script: script) == ["--hold", "-e", "bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "kitty", script: script) == ["--hold", "bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "foot", script: script) == ["bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "xterm", script: script) == ["-hold", "-e", "bash", "-lc", script])
-        #expect(LinuxTerminalLauncher.argv(for: "tilix", script: script) == ["-e", "bash", "-lc", script])
+        let path = "/run/user/1000/aioime-terminal-x.sh"
+        let command = LinuxTerminalLauncher.scriptFileCommand(path)
+        #expect(command.contains(path))
+        #expect(LinuxTerminalLauncher.argv(for: "gnome-terminal", scriptFile: path) == ["--", "bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "kgx", scriptFile: path) == ["--", "bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "konsole", scriptFile: path) == ["--hold", "-e", "bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "alacritty", scriptFile: path) == ["--hold", "-e", "bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "kitty", scriptFile: path) == ["--hold", "bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "foot", scriptFile: path) == ["bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "xterm", scriptFile: path) == ["-hold", "-e", "bash", "-lc", command])
+        #expect(LinuxTerminalLauncher.argv(for: "tilix", scriptFile: path) == ["-e", "bash", "-lc", command])
     }
 
     @Test func aCustomTerminalCommandRunsWithoutAPrompt() throws {
         let desktop = FakeDesktop(installed: ["kitty"])
         try desktop.launcher().launchCommand(["htop"])
-        let script = try #require(desktop.launched.first?.arguments.last)
-        #expect(script == "'htop'; exec bash")
+        let command = try #require(desktop.launched.first?.arguments.last)
+        let path = try #require(command.split(separator: "'").dropFirst().first.map(String.init))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        #expect(try String(contentsOfFile: path, encoding: .utf8).hasPrefix("'htop'; __aioime_status=$?"))
     }
 
     @Test func withNoTerminalInstalledTheLaunchThrows() {
@@ -104,6 +115,6 @@ import Testing
         #expect(LinuxTerminalLauncher.shellQuote("") == "''")
         #expect(LinuxTerminalLauncher.shellQuote("a'b") == "'a'\\''b'")
         #expect(LinuxTerminalLauncher.script(for: ["gemini", "-i", "two words"])
-                == "'gemini' '-i' 'two words'; exec bash")
+                .hasPrefix("'gemini' '-i' 'two words'; __aioime_status=$?"))
     }
 }

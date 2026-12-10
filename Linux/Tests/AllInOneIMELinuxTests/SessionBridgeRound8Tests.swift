@@ -147,6 +147,9 @@ import Testing
         services.converter = Converter(loadConfig: { config }, loadJargon: { _ in [] }, appleModel: FixedModel(reply: reply))
         let bridge = SessionBridge(client: client, services: services)
         bridge.onWake = { bridge.pump() }
+        // The field's client set its content type (an ordinary field) before the focus, as a GTK
+        // client's does: told, so the field may be read for a suggestion. An untold field is not.
+        bridge.contentTypeChanged(purpose: 0)
         return (bridge, client)
     }
 

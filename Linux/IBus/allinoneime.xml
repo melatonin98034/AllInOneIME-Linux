@@ -8,14 +8,14 @@
   <exec>/usr/libexec/allinoneime-ibus --ibus</exec>
   <version>0.7.7</version>
   <author>MicroZ LLC</author>
-  <license>Apache</license>
+  <license>FSL-1.1-ALv2</license>
   <homepage>https://github.com/MicroZ-LLC/AllInOneIME</homepage>
   <textdomain>allinoneime</textdomain>
   <engines>
     <engine>
       <name>allinoneime</name>
-      <language>en</language>
-      <license>Apache</license>
+      <language>zh</language>
+      <license>FSL-1.1-ALv2</license>
       <author>MicroZ LLC</author>
       <icon>ibus-keyboard</icon>
       <layout>default</layout>

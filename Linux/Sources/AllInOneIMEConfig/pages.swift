@@ -1,6 +1,9 @@
 import AllInOneIMECore
 import AllInOneIMELinux
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// The commands behind the settings window's Commands, Week, More and About pages, as `main.swift`'s
 /// are the AI and General pages': every read and write through the core's own calls (`Config.change`,
@@ -34,15 +37,19 @@ func commandSet(original: String?) {
           let command = try? JSONDecoder().decode(CustomCommand.self, from: data) else {
         fail("the command on standard input isn't a command definition (JSON, as config.json holds one)")
     }
-    let config = load()
-    if let problem = SettingsSupport.problem(of: command, editing: original, in: config, pluginNames: pluginNames()) {
-        fail("the command can't be saved: \(problem)")
-    }
+    // Checked against the config as it stands inside the change's lock, not a copy read
+    // before it: another writer between the check and the save could otherwise take the
+    // name (or a plugin appear) and this save would land over it unchecked.
+    var problem: String?
     var saved: [CustomCommand]?
     change { config in
+        problem = SettingsSupport.problem(of: command, editing: original, in: config,
+                                          pluginNames: pluginNames())
+        guard problem == nil else { return }
         saved = SettingsSupport.saving(command, as: original, in: config)
         if let saved { config.customCommands = saved }
     }
+    if let problem { fail("the command can't be saved: \(problem)") }
     guard saved != nil else { fail("another command has the name \"\(command.name)\" by now") }
     print("command: \(command.name) saved")
 }
@@ -57,16 +64,24 @@ func commandDelete(_ name: String) {
     print("command: \(name) removed")
 }
 
-/// Removes one refused entry (one the file holds that this version can't read), by its place in the
-/// refused list — it has no reliable name to go by; the Mac's list removes the row shown, the same one.
-func refusedDelete(_ indexText: String) {
-    guard let index = Int(indexText) else { fail("usage: refused-delete <place in the refused list>") }
-    let config = load()
-    guard config.refusedCustomCommands.indices.contains(index) else {
-        fail("there is no refused entry at \(index) (there are \(config.refusedCustomCommands.count))")
+/// Removes one refused entry (one the file holds that this version can't read), by its
+/// stable id (`LinuxConfigValidation.refusedID`, as the dump names it) — never by its
+/// place in the list, which another writer can shift between the window showing the row
+/// and the click removing whatever slid into its place. The match is re-found inside the
+/// change's lock.
+func refusedDelete(_ id: String) {
+    guard id.count == 16, id.allSatisfy({ $0.isHexDigit }) else {
+        fail("usage: refused-delete <refused entry id, from dump>")
     }
-    change { $0.refusedCustomCommands.remove(at: index) }
-    print("refused entry \(index): removed")
+    var removed = false
+    change { config in
+        guard let index = config.refusedCustomCommands
+            .firstIndex(where: { LinuxConfigValidation.refusedID($0) == id }) else { return }
+        config.refusedCustomCommands.remove(at: index)
+        removed = true
+    }
+    guard removed else { fail("there is no refused entry with id \(id)") }
+    print("refused entry \(id): removed")
 }
 
 /// The Notion token for `@note`, kept where the core keeps it (`NotionAPI`: the secret store through
@@ -74,6 +89,10 @@ func refusedDelete(_ indexText: String) {
 func notionToken(_ action: String?) {
     switch action {
     case "set":
+        if isatty(STDIN_FILENO) != 0 {
+            FileHandle.standardError.write(Data(
+                "Paste the Notion token, then press Ctrl-D (read from standard input):\n".utf8))
+        }
         let token = readStdin()
         guard !token.isEmpty else { fail("no token on standard input") }
         do { try NotionAPI.saveToken(token) } catch { fail("the token can't be kept: \(error.localizedDescription)") }
@@ -96,7 +115,11 @@ func appProfile(_ arguments: [String]) {
         fail("usage: app-profile <app id> no-ai on|off | suggestions-insert <choice|off|default> | delete")
     }
     let app = arguments[0]
-    guard AppProfile.isBundleID(app) else { fail("\"\(app)\" can't be an app's id") }
+    // On Linux the engine is told the window's WM_CLASS, so that is what a profile key
+    // must be able to be (a Mac bundle id fits the same shape).
+    guard LinuxConfigValidation.isAppID(app) else {
+        fail("\"\(app)\" can't be an app's id (on Linux: its WM_CLASS, like firefox or org.gnome.Nautilus)")
+    }
     switch arguments[1] {
     case "delete":
         guard arguments.count == 2 else { fail("usage: app-profile <app id> delete") }
@@ -144,7 +167,9 @@ func weekText() -> String {
         "counted": data != nil,
     ]
     guard let encoded = try? JSONSerialization.data(withJSONObject: view, options: [.sortedKeys]),
-          let text = String(data: encoded, encoding: .utf8) else { return "{}" }
+          let text = String(data: encoded, encoding: .utf8) else {
+        fail("the week's counts can't be written as JSON")
+    }
     return text
 }
 

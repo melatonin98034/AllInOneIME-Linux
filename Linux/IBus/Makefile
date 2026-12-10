@@ -4,31 +4,70 @@
 #   make CONFIG=release
 #   make test       the Swift package's tests (the bridge's headless smoke tests)
 #   make install    /usr/libexec/allinoneime-ibus + /usr/share/ibus/component/allinoneime.xml (DESTDIR honoured),
-#                   plus level one's data (below) when its folder is at hand
+#                   plus level one's data (below) — required, see REQUIRE_RIME_DATA
 #
 # SWIFT is the toolchain's swift/swiftc (this shell is built with the Swift 6.4 toolchain); CC is any C compiler.
+# CFLAGS/CPPFLAGS/LDFLAGS from the environment are honoured (added to, not replaced).
 #
 # Level one is librime 1.16.1, built from the official source release (with its lua, octagram and predict
-# plugins) and installed under /usr/local: `pkg-config rime` finds it there, and its data is rime-ice's (the
-# root Makefile pins the release: tag 2026.06.30 and its SHA-256). RIME_ICE_DIR is that release unpacked;
-# install copies it to /usr/share/allinoneime/rime, where the engine reads it (`LinuxPaths.rimeSharedDir`).
+# plugins linked into librime.so itself — there are no separate plugin files to ship) and found through
+# pkg-config (`rime`). Its data is rime-ice's (the root Makefile pins the release: tag 2026.06.30 and its
+# SHA-256), plus Quick's staged data (rime-quick's schema/dictionaries, rime-cangjie's base dictionary and
+# rime-essay's essay.txt — the files the published zh-pinyin pack 1.0.0 lacks). The data folders default to
+# the acceptance machine's ~/workspace/rime-build/<name> and are each overridable; install copies them to
+# /usr/share/allinoneime/rime, where the engine reads them (`LinuxPaths.rimeSharedDir`).
+#
+# Missing data fails the install: a package without schemas types nothing, and a note in the build log is
+# how that shipped once. REQUIRE_RIME_DATA=0 is the explicit opt-out for a data-less development install;
+# packaging/build-deb.sh never sets it and asserts the data is in the staged tree afterwards.
 
 SWIFT      ?= swift
 SWIFTC     ?= swiftc
 CC         ?= cc
 CONFIG     ?= debug
+ifeq ($(filter $(CONFIG),debug release),)
+$(error CONFIG must be debug or release, not '$(CONFIG)')
+endif
 BUILD      := build
-PRODUCTS   := ../.build/out/Products/$(shell echo $(CONFIG) | sed 's/debug/Debug/;s/release/Release/')-linux-x86_64
+# The Swift products folder for this machine's architecture (x86_64 here; aarch64 names itself the same
+# way in SwiftPM's layout). packaging/build-deb.sh checks this against dpkg's architecture name.
+SWIFT_ARCH := $(shell uname -m)
+PRODUCTS   := ../.build/out/Products/$(shell echo $(CONFIG) | sed 's/debug/Debug/;s/release/Release/')-linux-$(SWIFT_ARCH)
+# pkg-config is a hard dependency of the build: a missing .pc must stop the build here, not produce
+# empty flags and a confusing compile/link failure (or worse, a link against whatever was found).
+ifneq ($(MAKECMDGOALS),clean)
+PKG_CHECK := $(shell for p in ibus-1.0 rime libsecret-1; do pkg-config --exists $$p 2>/dev/null || echo $$p; done)
+ifneq ($(PKG_CHECK),)
+$(error pkg-config cannot find: $(PKG_CHECK) — install the -dev packages / point PKG_CONFIG_PATH at librime's rime.pc)
+endif
+endif
 IBUS_FLAGS := $(shell pkg-config --cflags ibus-1.0)
 IBUS_LIBS  := $(shell pkg-config --libs ibus-1.0)
 RIME_LIBS  := $(shell pkg-config --libs rime)
 SECRET_LIBS := $(shell pkg-config --libs libsecret-1)
-RIME_ICE_DIR ?= /tmp/rime-build/rime-ice
+RIME_BUILD_DIR ?= $(HOME)/workspace/rime-build
+RIME_ICE_DIR   ?= $(RIME_BUILD_DIR)/rime-ice
+RIME_QUICK_DIR ?= $(RIME_BUILD_DIR)/rime-quick
+RIME_CANGJIE_DIR ?= $(RIME_BUILD_DIR)/rime-cangjie
+RIME_ESSAY_DIR ?= $(RIME_BUILD_DIR)/rime-essay
+REQUIRE_RIME_DATA ?= 1
 # The voice assets (whisper.cpp's binary and the small model the shell's recognizer runs): installed
-# where the shell looks for them (/usr/local/share/allinoneime/voice, `LinuxSpeechRecognizer`). The
-# whisper.cpp build tree lives outside this repo; point WHISPER_BUILD at it. Missing assets skip
-# with a note — dictation then reports itself absent.
+# under $(VOICE_PREFIX)/share/allinoneime/voice, where the shell looks for them
+# (`LinuxSpeechRecognizer` checks /usr/local/share/… then /usr/share/…). The from-source route keeps
+# them in /usr/local (VOICE_PREFIX's default); the .deb route never installs them from here at all
+# (build-deb.sh passes WHISPER_BUILD=/nonexistent; the separate allinoneime-voice package owns
+# /usr/share/allinoneime/voice). DESTDIR is prepended for staging, as everywhere else.
+# Missing assets skip with a note — dictation then reports itself absent — unless REQUIRE_VOICE=1.
 WHISPER_BUILD ?= $(HOME)/workspace/whisper-build
+VOICE_PREFIX  ?= /usr/local
+REQUIRE_VOICE ?= 0
+
+# The package's merged per-target objects, named one by one (not a wildcard: a stray .o in the products
+# folder must not silently join the engine, and a new target must be added here on purpose — the link
+# fails loudly until it is).
+OBJECTS := AllInOneIMECore.o AllInOneIMELinux.o AllInOneIMEQuickJS.o AllInOneIMEScriptEngine.o \
+           AllInOneIMEText.o CCryptoBoringSSL.o CQuickJS.o CSecretService.o CXKCP.o CXKCPShims.o \
+           Crypto.o CryptoBoringWrapper.o
 
 .PHONY: all swift test clean install
 all: $(BUILD)/allinoneime-ibus $(BUILD)/allinoneime.xml
@@ -37,19 +76,21 @@ swift:
 	cd .. && $(SWIFT) build -c $(CONFIG)
 
 $(BUILD)/main.o: main.c aioime_bridge.h | swift $(BUILD)
-	$(CC) $(IBUS_FLAGS) -Wall -c main.c -o $@
+	$(CC) $(CPPFLAGS) $(IBUS_FLAGS) $(CFLAGS) -Wall -c main.c -o $@
 
 $(BUILD)/engine.o: engine.c aioime_bridge.h | swift $(BUILD)
-	$(CC) $(IBUS_FLAGS) -Wall -c engine.c -o $@
+	$(CC) $(CPPFLAGS) $(IBUS_FLAGS) $(CFLAGS) -Wall -c engine.c -o $@
 
 # The package's merged per-target objects (the shell's library, the core and its C targets), linked by swiftc so
 # the Swift runtime comes with them; the core's resource bundle goes beside the binary, where Bundle.module
 # looks for it. `swift` is a regular prerequisite, not an order-only one: the objects it rebuilds are this
 # target's real inputs (a Swift-only change relinks the engine), and make cannot name them before they exist.
 $(BUILD)/allinoneime-ibus: $(BUILD)/main.o $(BUILD)/engine.o swift
-	$(SWIFTC) $(BUILD)/main.o $(BUILD)/engine.o $(filter-out %Tests%,$(wildcard $(PRODUCTS)/*.o)) \
+	$(SWIFTC) $(LDFLAGS) $(BUILD)/main.o $(BUILD)/engine.o $(addprefix $(PRODUCTS)/,$(OBJECTS)) \
 		$(IBUS_LIBS) $(RIME_LIBS) $(SECRET_LIBS) -lX11 -Xlinker -lstdc++ -o $@
-	cp -r $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle $(BUILD)/
+	rm -rf $(BUILD)/AllInOneIME-Core_AllInOneIMECore.bundle
+	cp -rL $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle $(BUILD)/
+	chmod -R u=rwX,go=rX $(BUILD)/AllInOneIME-Core_AllInOneIMECore.bundle
 
 $(BUILD)/allinoneime.xml: allinoneime.xml | $(BUILD)
 	sed 's|/usr/libexec/allinoneime-ibus|$(abspath $(BUILD))/allinoneime-ibus|' allinoneime.xml > $@
@@ -63,27 +104,62 @@ test:
 install: all
 	install -Dm755 $(BUILD)/allinoneime-ibus $(DESTDIR)/usr/libexec/allinoneime-ibus
 	install -Dm644 allinoneime.xml $(DESTDIR)/usr/share/ibus/component/allinoneime.xml
-	cp -r $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle $(DESTDIR)/usr/libexec/
+	rm -rf $(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
+	cp -rL $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle $(DESTDIR)/usr/libexec/
+	chmod -R u=rwX,go=rX $(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
 	install -Dm755 ../.build/$(CONFIG)/allinoneime-config $(DESTDIR)/usr/libexec/allinoneime-config
 	install -Dm755 ../Settings/allinoneime-settings $(DESTDIR)/usr/libexec/allinoneime-settings
+	install -Dm755 ../Settings/allinoneime-firstrun $(DESTDIR)/usr/libexec/allinoneime-firstrun
 	install -Dm644 ../Settings/allinoneime-settings.desktop $(DESTDIR)/usr/share/applications/allinoneime-settings.desktop
 	install -Dm644 allinoneime-reminders.desktop $(DESTDIR)/etc/xdg/autostart/allinoneime-reminders.desktop
 	@if [ -f "$(WHISPER_BUILD)/src/build/bin/whisper-cli" ] && [ -f "$(WHISPER_BUILD)/ggml-small.bin" ]; then \
-		echo "installing voice assets from $(WHISPER_BUILD)"; \
-		install -d $(DESTDIR)/usr/local/share/allinoneime/voice; \
-		install -m 755 "$(WHISPER_BUILD)/src/build/bin/whisper-cli" $(DESTDIR)/usr/local/share/allinoneime/voice/whisper-cli; \
-		install -m 644 "$(WHISPER_BUILD)/ggml-small.bin" $(DESTDIR)/usr/local/share/allinoneime/voice/ggml-small.bin; \
+		echo "installing voice assets from $(WHISPER_BUILD) to $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice"; \
+		install -d $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice; \
+		install -m 755 "$(WHISPER_BUILD)/src/build/bin/whisper-cli" $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice/whisper-cli; \
+		install -m 644 "$(WHISPER_BUILD)/ggml-small.bin" $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice/ggml-small.bin; \
+	elif [ "$(REQUIRE_VOICE)" = 1 ]; then \
+		echo "error: REQUIRE_VOICE=1 but no whisper.cpp build at WHISPER_BUILD=$(WHISPER_BUILD)" >&2; exit 1; \
 	else \
 		echo "note: no whisper.cpp build at WHISPER_BUILD=$(WHISPER_BUILD); voice assets skipped (dictation unavailable)"; \
 	fi
-	@if [ -d "$(RIME_ICE_DIR)" ]; then \
-		echo "installing rime-ice data from $(RIME_ICE_DIR)"; \
-		install -d $(DESTDIR)/usr/share/allinoneime/rime; \
-		cp -r $(RIME_ICE_DIR)/. $(DESTDIR)/usr/share/allinoneime/rime/; \
-		install -Dm644 ../../Resources/rime/lua/allinoneime_removed.lua $(DESTDIR)/usr/share/allinoneime/rime/lua/allinoneime_removed.lua; \
-		install -Dm644 ../../Resources/rime/default.custom.yaml $(DESTDIR)/usr/share/allinoneime/rime/default.custom.yaml; \
+	@set -eu; \
+	rime_dest="$(DESTDIR)/usr/share/allinoneime/rime"; \
+	missing=""; \
+	for f in "$(RIME_ICE_DIR)/rime_ice.schema.yaml" "$(RIME_ICE_DIR)/rime_ice.dict.yaml" \
+	         "$(RIME_ICE_DIR)/default.yaml" "$(RIME_ICE_DIR)/lua" \
+	         "$(RIME_QUICK_DIR)/quick5.schema.yaml" "$(RIME_QUICK_DIR)/quick5.dict.yaml" \
+	         "$(RIME_QUICK_DIR)/quick5.supplement.dict.yaml" \
+	         "$(RIME_CANGJIE_DIR)/cangjie5.base.dict.yaml" \
+	         "$(RIME_ESSAY_DIR)/essay.txt" \
+	         "../../Resources/rime/default.custom.yaml" \
+	         "../../Resources/rime/lua/allinoneime_removed.lua"; do \
+		[ -e "$$f" ] || missing="$$missing $$f"; \
+	done; \
+	if [ -n "$$missing" ]; then \
+		if [ "$(REQUIRE_RIME_DATA)" = 1 ]; then \
+			echo "error: rime data missing:$$missing" >&2; \
+			echo "point RIME_ICE_DIR/RIME_QUICK_DIR/RIME_CANGJIE_DIR/RIME_ESSAY_DIR at the unpacked data" >&2; \
+			echo "(defaults under RIME_BUILD_DIR=$(RIME_BUILD_DIR)), or set REQUIRE_RIME_DATA=0 for a" >&2; \
+			echo "data-less development install — level one will have no schemas." >&2; \
+			exit 1; \
+		fi; \
+		echo "note: REQUIRE_RIME_DATA=0 and rime data missing:$$missing — installing without level-one data"; \
 	else \
-		echo "note: no rime-ice data at RIME_ICE_DIR=$(RIME_ICE_DIR); level one has no data until it is put in /usr/share/allinoneime/rime"; \
+		echo "installing rime-ice data from $(RIME_ICE_DIR) plus Quick's staged data"; \
+		if [ -n "$$(find "$(RIME_ICE_DIR)" -type l -print -quit)" ]; then \
+			echo "error: $(RIME_ICE_DIR) contains symlinks; refusing to copy data that points outside itself" >&2; \
+			exit 1; \
+		fi; \
+		install -d "$$rime_dest"; \
+		tar --exclude='./.git' -cf - -C "$(RIME_ICE_DIR)" . | tar --no-same-owner --no-same-permissions -xf - -C "$$rime_dest"; \
+		install -m 644 "$(RIME_QUICK_DIR)/quick5.schema.yaml" "$$rime_dest/quick5.schema.yaml"; \
+		install -m 644 "$(RIME_QUICK_DIR)/quick5.dict.yaml" "$$rime_dest/quick5.dict.yaml"; \
+		install -m 644 "$(RIME_QUICK_DIR)/quick5.supplement.dict.yaml" "$$rime_dest/quick5.supplement.dict.yaml"; \
+		install -m 644 "$(RIME_CANGJIE_DIR)/cangjie5.base.dict.yaml" "$$rime_dest/cangjie5.base.dict.yaml"; \
+		install -m 644 "$(RIME_ESSAY_DIR)/essay.txt" "$$rime_dest/essay.txt"; \
+		install -Dm644 ../../Resources/rime/lua/allinoneime_removed.lua "$$rime_dest/lua/allinoneime_removed.lua"; \
+		install -Dm644 ../../Resources/rime/default.custom.yaml "$$rime_dest/default.custom.yaml"; \
+		chmod -R u=rwX,go=rX "$$rime_dest"; \
 	fi
 
 clean:

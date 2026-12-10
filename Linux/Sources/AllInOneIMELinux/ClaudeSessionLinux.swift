@@ -72,8 +72,10 @@ public enum ClaudeSessionLinux {
         return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
     }
 
-    /// The session of `agent`.
-    public static func manager(_ agent: SessionAgent) -> ClaudeSessionManager { managers[agent] ?? manager }
+    /// The session of `agent`; nil where this shell has none for it — never another agent's
+    /// session standing in (a question handed to Claude Code when Codex was chosen is the wrong
+    /// conversation, in the wrong tool).
+    public static func manager(_ agent: SessionAgent) -> ClaudeSessionManager? { managers[agent] }
 
     /// Opens the conversation the questions go to in a terminal window: the counterpart of
     /// `ClaudeSessionMac.handOff` — our process ends first (waited for by `handOffOnceEnded`), then
@@ -83,7 +85,18 @@ public enum ClaudeSessionLinux {
     /// question typed (if any) as its first message, interactive after it. Terminal not opened
     /// (`SessionHandOffError`), the conversation stays here.
     public static func handOff(followUp: String) async throws {
-        let session = manager((try? Config.load())?.questionSessionAgent ?? .claude)
+        // The agent the config chooses, read as it is: a config that can't be read, or one whose
+        // AI is the provider (no CLI session to hand off to), is an error said plainly — never a
+        // silent hand-off to Claude Code instead.
+        let config: Config
+        do {
+            config = try Config.load()
+        } catch {
+            throw LinuxAgentHandOffError.configUnreadable
+        }
+        guard let agent = config.questionSessionAgent, let session = manager(agent) else {
+            throw LinuxAgentHandOffError.noSessionAgent
+        }
         guard let program = program(session.backend.agent) else { throw ClaudeSessionError.notInstalled }
         try await session.handOffOnceEnded(program: program.path, followUp: !followUp.isEmpty) { arguments, directory, lock in
             let argv = ClaudeSessionManager.terminalCommand(arguments, lock: lock)
@@ -91,6 +104,22 @@ public enum ClaudeSessionLinux {
                 try LinuxTerminalLauncher.shared.launchCommand(argv, directory: directory.path)
             } else {
                 try LinuxTerminalLauncher.shared.run(arguments: argv, prompt: followUp, directory: directory.path)
+            }
+        }
+    }
+
+    /// Why a hand-off didn't happen, where the config names no session to hand off to.
+    public enum LinuxAgentHandOffError: Error, LocalizedError {
+        case configUnreadable
+        case noSessionAgent
+
+        public var errorDescription: String? {
+            switch self {
+            case .configUnreadable:
+                return tr("配置文件读不了，没能打开会话", "The config file couldn't be read, so the session wasn't opened")
+            case .noSessionAgent:
+                return tr("现在的 AI 不是命令行会话，没有可打开的会话",
+                          "The AI chosen isn't a CLI session, so there's no session to open")
             }
         }
     }

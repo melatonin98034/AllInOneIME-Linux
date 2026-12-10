@@ -144,7 +144,7 @@ public enum SettingsSupport {
         let stats: WeekStats
         switch salt {
         case let .held(data): stats = WeekStats(salt: data)
-        case .unread:
+        case .unread, .invalid:
             stats = WeekStats()
             stats.saltUnread()
         case .none: stats = WeekStats()

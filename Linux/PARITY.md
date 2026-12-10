@@ -12,6 +12,22 @@ Linux lacks is almost entirely **shell**: the platform implementations behind th
 store, clipboard, search, terminal…), the settings window, and the desktop behaviours IBus gives differently.
 Nothing below needs a change to `Core/` or to the macOS shell.
 
+**Review-fix pass (2026-12-10).** A two-reviewer audit of the whole Linux shell was fixed in five
+batches (C glue and field state; storage/secrets/privacy; Rime/`@open`/reminders/stats; settings
+window/CLI/terminal/voice; packaging and this document). Several fixes deliberately trade reach for
+safety, and the ledger below was re-marked against the repaired behaviour, not the pre-review claims:
+a field whose client never told a content type is now *unknown* and its selection is not read (an
+ordinary GTK field that never sets a type loses selection reading — the password rule's safe side);
+desktop notifications carry generic words, never the reminder's or agent's text; a `claude --bg`
+prompt still travels in claude's own argv (the core's launcher contract — the shell's own terminal
+and notification paths no longer put prompts in argv); the secret store's write rollback is
+implemented but has no fault-injection test (its same-second rewrite is regression-tested
+against a real keyring where one answers); voice "live partials" are periodic re-recognition of
+the audio so far, not true streaming. Items verified only against a stub/fake are ◐ by the ledger's
+own definition. Unverified scope, plainly: a real GNOME or KDE session, Wayland compositors, Qt
+clients, a cloud AI provider endpoint, and any CLI session after sign-in — the exercised desktop is
+Xvfb + openbox + GTK (acceptance rounds 1–12).
+
 ## The count
 
 macOS user-visible surface, as inventoried 2026-12-09:
@@ -22,7 +38,7 @@ macOS user-visible surface, as inventoried 2026-12-09:
 | Built-in @ commands | 14 (+ `edit`, custom, plugin, script, snippet commands) | the session runs them all; what each can *do* depends on the services below |
 | Input behaviour (panels, menus, voice, clipboard panel, ghost text…) | ~40 | the typing core of it, the clipboard panel for texts (round 6), and round 8's voice input, inline ghost text and type-out — each with its differences recorded in gaps 5, 10 and 11 |
 | Platform services (search, clipboard history, notes, reminders…) | ~20 clusters | round 6's five (`@open`'s app + file search, clipboard write and read, clipboard history, `xdg-open`/`gio launch`), round 7's notes folder, reminder store and terminal launching, round 9's reminder alarm and Week store, round 10's `@open` content search — the ledger at the end counts them item by item |
-| Installer + first-run onboarding | ~8 | a `.deb` is built, an enable-steps README written (round 10, gap 13), and the clean-state install acceptance passed (round 11 — which first caught and fixed a package whose binaries could not start); there is no updater or first-run window |
+| Installer + first-run onboarding | ~8 | a `.deb` is built, an enable-steps README written (round 10, gap 13), and the clean-state install acceptance passed (round 11 — which first caught and fixed a package whose binaries could not start); round 12 added the updater, the first-run window, and the separate voice-assets package |
 
 ## Aligned already (verified in the desktop acceptances)
 
@@ -36,7 +52,8 @@ macOS user-visible surface, as inventoried 2026-12-09:
 - **Config**: the same file, the same format, read by the same `Config.load` (`SessionServices.linux`).
   A config written on the Mac means the same thing here, minus the platform pieces below.
 - **Timers, notices, copy, open**: the bridge answers the session's timers, shows notices as IBus auxiliary
-  text, copies through `xclip`/`wl-copy`, opens through `xdg-open`.
+  text (desktop notification bubbles, where used, carry generic words only — never the user's text),
+  copies through `xclip`/`wl-copy`, opens through `xdg-open`.
 
 ## The gaps, by user value
 
@@ -45,16 +62,27 @@ macOS user-visible surface, as inventoried 2026-12-09:
 the Linux session, but two shell pieces kept them from answering:
 - **API keys had nowhere to live.** `Platform.linux` inherited the core's `.unavailable` secret store, so a
   key could only come from the engine process's environment. **Done this round**: `SecretServiceStore.swift`
-  keeps keys in the desktop's Secret Service (gnome-keyring/KWallet via libsecret's `secret-tool`), bound to
-  hosts by the core's own rules, and `Platform.linux` installs it. Degradation, said plainly: with no
-  `secret-tool` or no keyring answering, saves fail with the reason and nothing is kept — no plaintext file —
-  and the environment fallback remains, as on the Mac.
+  keeps keys in the desktop's Secret Service (gnome-keyring/KWallet) through libsecret's C API
+  directly (`CSecretService`, a thin fixed-signature layer over it — not the `secret-tool` command;
+  only the first-run window's keyring probe shells out to `secret-tool`), bound to hosts by the
+  core's own rules, and `Platform.linux` installs it. Degradation, said plainly: with no Secret
+  Service answering, saves fail with the reason and nothing is kept — no plaintext file — and the
+  environment fallback remains, as on the Mac. Writes store the new item before clearing the old
+  and roll back on failure — every store carries a fresh nonce attribute, so a same-second
+  rewrite can never replace the old item in place and be deleted as it, and the stored item's
+  presence is verified before and after the old items go. That rollback path has no
+  fault-injection test yet, which is one reason the ledger marks the store ◐, and the settings'
+  `apiKey` with it (the same store, the same degradation).
 - **No way to choose the AI.** The settings window doesn't exist on Linux. **Done this round, minimally**:
   `allinoneime-config` (a small executable in this package) sets the provider, model, base URL and Magic Key
   through `Config.change`, and the key through `APIKeys`, exactly as Settings does. A real settings window
   is gap 4.
-- Verified end to end against a local OpenAI-compatible stub (acceptance round 4); a real provider endpoint
-  is **not** verified — that takes the owner's key, and the stub's pass must not be read as one.
+- Verified end to end against a local OpenAI-compatible stub (acceptance round 4). **Round 12:** verified
+  end to end again against a real endpoint the machine itself provides — a local Ollama serving
+  Qwen2.5-0.5B-Instruct — through the IME (`@improve` panel, commit, and the settings Test connection all
+  passed through it). That is a real model over the real HTTP path, labelled as what it is; a *cloud*
+  provider endpoint remains unverified, because no provider key exists on this machine, and neither the
+  stub's pass nor the local model's may be read as one.
 
 ### 2. CLI sessions for `@question` (Claude Code / Codex / Antigravity / Kiro)
 **Aligned (round 5), with the real tools unverified.** The wiring the Mac shell has is mirrored:
@@ -63,21 +91,33 @@ core's launcher, injected as `Converter(questionSessions:)`), `allinoneime-confi
 choice, and the sessions' processes stopped when the engine disconnects. Verified end to end on the
 desktop against fake CLIs — the core's own acceptance-test fake, speaking the pinned protocols —
 including a follow-up question answered in the same Claude session (one process, two questions).
-**Not verified: the real tools.** A real `codex` on this VM is not logged in and no live question was
-run (offline-tests rule); `claude`/`agy`/`kiro-cli` are not installed. Antigravity's keychain sign-in
-check is Apple-only in the core, so on Linux only the file-based half of `signedIn` can say signed-in —
-a real `agy` without sign-in files will report signed-out; that is the platform's answer, not a wiring
-fault.
+**The real tools (round 12).** All four are now installed from their official channels (codex
+0.164.0-alpha.9, claude 2.1.341, agy 1.5.28, kiro-cli 3.10.1) and each was driven through its real
+protocol path in the IME itself: codex's app-server `initialize` handshake succeeds signed-out (its
+session then never answers a turn, and the panel's fallback answered, saying so); claude, agy and kiro
+each produced the session's own sign-in demand in the panel ("run claude in Terminal and /login",
+"run agy in Terminal", "run kiro-cli login in Terminal"), with the provider fallback answering. Agy's
+and kiro's ACP `initialize` also succeed signed-out. What remains unverified is a real *answer* from
+any of the four: none has an account on this machine, and none was borrowed. Antigravity's keychain
+sign-in check is Apple-only in the core, so on Linux only the file-based half of `signedIn` can say
+signed-in — a real `agy` without sign-in files will report signed-out; that is the platform's answer,
+not a wiring fault.
 
 ### 3. The field around the caret (surrounding text and selection)
-**Aligned for IBus clients that tell surrounding text (round 5).** The bridge asks the way that holds
+**Partial (round 5; narrowed by the review-fix pass).** The bridge asks the way that holds
 on this stack — the engine is built with `active-surrounding-text` on (the enable-time
 `ibus_engine_get_surrounding_text` ask is cleared by the client library's "Enabled" handling; see
 acceptance round 5) — and the session's context is built from the tellings: the selection is read at
 the Magic Key, `@improve` and its kin work on it, and a result replaces exactly its range
 (`deleteSurroundingText` + commit), all verified on the desktop. The password-field answer comes from
-the engine's cached content type at focus-in, so ordinary fields are readable and password/PIN fields
-stay unread, as the core's rule requires. **Degraded, by the client's nature:** clients that tell no
+the content type the client *actually set*: a field whose client set a password/PIN purpose stays
+unread, and — since the review-fix pass — a field whose client never set any content type is
+*unknown* and is not read either, instead of the engine's cached default purpose being passed off as
+"known ordinary field". That is the safe side of the core's rule, at a real cost: an ordinary GTK
+field that never sets a content type loses selection reading and replacement (caret-only), where the
+Mac reads it. The `IBUS_INPUT_HINT_PRIVATE` hint also marks a field private (unread, nothing
+learned), whatever its purpose. **This is a per-platform behaviour difference from the Mac, so
+under AGENTS.md rule 1 it stands as *awaiting the owner's OK* — recorded here, not settled.** Selection reading/replacement and the password rule are therefore ◐ in the ledger. **Degraded, by the client's nature:** clients that tell no
 surrounding text (the XIM bridge is the standing example) get no selection and caret-only replacement,
 and the `@` flow over that bridge is inconsistent in the ways round 5 records. A conversation still
 can't be read (IBus offers no window title or other messages) — that part of the gap stands.
@@ -103,7 +143,15 @@ config, but the Linux services still answer the core's empty defaults, so the en
 run them. Notion's link Test / target resolution is not in the window (an async network call; the CLI
 is synchronous) — token and resolved target are. The command editor has no Test-run button and no
 graphical icon/color pickers (text fields over the same config). Common's remainder (Chinese typing
-options, candidate layout, switch key…) is still config-file only. Apple-only items are omitted, not
+options, candidate layout, switch key…) is still config-file only. The interface language is ◐: the
+window translates through its own table and untranslated strings stay English, the first-run
+window carries Chinese/English, and the CLI is English-only — where the Mac's interface is fully
+catalogued in every language (AGENTS.md rule 14). **That shortfall likewise stands as *awaiting
+the owner's OK*, not settled.**
+Per-app settings (`appsWithoutAI`, previous-app settings, learned starts) are ◐ as a family: the
+key space is the X11 `WM_CLASS` at focus-in, not a bundle ID, and on Wayland no app identity is
+available at all — a config carried from the Mac names apps this shell cannot recognise.
+Apple-only items are omitted, not
 faked: the Notes app destination, Raycast script discovery, iCloud sync, the input-source enablement
 steps, the Mac's permission Doctor.
 
@@ -115,10 +163,16 @@ with the core's 简体中文 prompt — and `make install` puts the binary and m
 `/usr/local/share/allinoneime/voice`. The microphone is `arecord`'s; a file source
 (`AIOIME_VOICE_FILE`, the same seam the Mac's `DictationSession` tests through) feeds it where no
 microphone exists — this VM has no sound device, so the mic path itself is unverified here, and its
-failure is reported, never faked. The differences from the Mac stand: no live partials (whisper
-recognizes the whole clip at release; the Mac streams), no hands-free (these terms carry no voice pair;
-the settings' limit is kept for the shared config), and the 488 MB model is a download with no updater
-story. Round 8 also found the session's composer had been acting on the Mac's modifier roles all along
+failure is reported, never faked. The differences from the Mac stand: no hands-free (these terms carry
+no voice pair; the settings' limit is kept for the shared config). **Round 12:** live partials landed —
+the recognizer records raw PCM and re-recognizes the audio-so-far every 2.5 s, each pass surfacing as a
+partial (a re-recognition, so a partial can shift; the Mac streams), desktop-accepted through the file
+source with a partial standing in the field while the key was still held. Those partials are not
+true incremental streaming — each is a fresh recognition of all the audio so far — and the
+microphone path (`arecord` on a real device) remains unverified on this VM, so hold-to-talk, the
+voice service and live partials are ◐ in the ledger; recognition itself is verified through the
+file source. The 488 MB model now ships in
+its own package (`allinoneime-voice`, round 12) instead of only as a download. Round 8 also found the session's composer had been acting on the Mac's modifier roles all along
 (nothing set them from the platform): the bridge now sets `ModifierRoles.linux` — the terms' windows
 roles, with `pasteAnywhere` kept Ctrl because the session opens clipboard history on that key alone and
 round 6 accepted ⌃V here.
@@ -128,9 +182,18 @@ round 6 accepted ⌃V here.
 `xclip`/`wl-paste` — X11 gives no change notice to a client; an XFixes watch is the refinement), the
 store is a 0600 file in the data directory, the clipboard is read for real (answered off the engine's
 thread), and the core's panel lists and inserts, verified on the desktop (acceptance round 6).
-**Degraded, as recorded there:** images are neither recorded nor answered for (no image rows, no
-thumbnails), `canPassPasteKey` is false (IBus gives an engine no way to post the app's paste key —
-text rows go in by commit, which needs none), and recording lives only while an engine process does.
+**Degraded, as recorded there:** `canPassPasteKey` is false (IBus gives an engine no way to post the
+app's paste key — text rows go in by commit, which needs none), and recording lives only while an
+engine process does. **Round 12:** images are recorded and answered for — PNG payloads kept as files
+beside the history, keyed by the data's SHA-256 as on the Mac; the panel lists an image row with its
+dimensions, and picking it puts the image back on the clipboard (desktop-accepted, byte-identical
+readback). Thumbnails remain the Mac's own rendering; the row carries the dimensions, as IBus's panel
+carries text only — clipboard images are ◐ for that, and clipboard read/write is ◐ because the
+Wayland (`wl-copy`/`wl-paste`) path is unexercised (X11 is the verified one). Copies marked
+concealed/transient by a password manager are not recorded: the offer is rechecked after the
+read (the targets query and the read are not atomic), and where no tool can list the offer at
+all — an xsel-only desktop — nothing is recorded and the history reports itself unavailable,
+rather than recording blind. The settings' `clipboardHistory` is ◐ for that condition.
 
 ### 7. `@open` search worthy of the name
 **Aligned for name search (round 6).** Apps come from the desktop's entries (`.desktop` files: any
@@ -144,11 +207,15 @@ full search: the name results composed with a bounded content index of the home 
 (text extensions only, ≤256 KB a file, ≤20,000 files, ≤128 MB in all, the core's noise exclusions;
 a file whose text contains every keyword is a content match, as the Mac's is) — both verified on
 the desktop (acceptance round 10; the content index's first build on a large home takes minutes,
-the name index answers meanwhile). **What stands:** icons on rows, and a real tracker behind the
-index (its bounds today: depth 8, 30,000 entries, refreshed when 120 s old).
+the name index answers meanwhile). The content index is ◐, not aligned: it is bounded as above,
+excludes hidden files and this shell's own config/data directories (its own secrets are never
+indexed — a review-fix), does not follow symlinks, and reads regular files only, where Spotlight
+indexes the whole home continuously. `@open` the command is ◐ with it. **What stands:** icons on
+rows, and a real tracker behind the index (its bounds today: depth 8, 30,000 entries, refreshed
+when 120 s old).
 
 ### 8. Notes, reminders, contacts, messages
-**Notes and reminders wired and desktop-verified (round 7); contacts and messages stand.** The
+**Notes and reminders wired and desktop-verified (round 7), each ◐ for the reasons below; contacts are read-only vCards (◐) and messages stand (eco).** The
 acceptance's `@note` landed as a real `.md` in the folder and `@reminder` was stored with its parsed
 due time (tomorrow 15:00 from 明天下午三点开会）; its creation notification was seen reaching the
 session bus, with no daemon in the test desktop to display it. `@note` goes through the core's
@@ -166,9 +233,21 @@ notification when one is added (silently skipped when `notify-send` isn't instal
 alarm landed in round 9** (`LinuxReminderScheduler`): where a systemd user manager runs, a per-reminder
 user timer fires `allinoneime-config remind-fire <id>`; where none does, an autostarted watcher polls
 the store — in the acceptance a one-minute reminder fired 3 s after its due time, marked fired before
-notifying so it can't fire twice. One difference stands, the test desktop's rather than the shell's:
+notifying so it can't fire twice — the trade, stated: a crash between the mark and the
+notification loses that one notification, where notifying first could repeat it; never-twice
+wins, and the reminder stays in the store either way. The systemd timer's `OnCalendar` stamp is
+local wall-clock with no offset, so a timezone change after arming moves the absolute moment
+with the wall clock and a DST gap/repeated hour is resolved by systemd's calendar rules; the
+watcher fires on the stored absolute date, and the atomic claim means whichever reaches it
+first fires it once. One difference stands, the test desktop's rather than the shell's:
 it runs no notification server, so the firing's `notify-send` call is bus-verified but no bubble can
-appear there; a desktop that runs one displays it.
+appear there; a desktop that runs one displays it. The bubble's words are generic ("Reminder
+due") — the title itself never travels in `notify-send`'s argv or the journal (a review-fix), where
+the Mac's notification shows the reminder. A date-only reminder (「明天开会」 with no time) behaves
+as the Mac's does: due that day, no alarm on either platform — that part is aligned, not a gap.
+Contacts are the desktop's vCard files read for `@imessage`'s address book (`LinuxContacts`):
+read-only, no sender behind them, and the parser is a subset (no quoted-printable/charset decoding
+of every vCard flavour), hence ◐.
 
 ### 9. `@agent` and terminal commands
 **Terminal launching wired and desktop-verified (round 7); the background story stands.** The
@@ -180,9 +259,12 @@ value is skipped), then xdg-terminal, gnome-terminal, kgx, konsole, xfce4-termin
 kitty, foot, xterm — the first installed — each handed a login shell running the command with every
 argument quoted as one shell word (the prompt last, inert), the line ending in `exec bash` (plus the
 terminal's own `--hold`/`-hold` where it has one) so the window stays open after the agent exits.
-`agentInstalled`/`programInstalled` answer from the login shell's PATH. **What stands:** background
-agents (`startAgent`/`listAgents` for `@tasks`) and the Claude session hand-off
-(`continueClaudeSession`) are still the core's unsupported defaults.
+`agentInstalled`/`programInstalled` answer from the login shell's PATH. **What stands:** background agents (`startAgent`/`listAgents` for `@tasks`) and the Claude session
+hand-off (`continueClaudeSession`) are built and unit-tested (the monitor lists real Claude
+background sessions), but a live run needs a signed-in Claude, which this machine has none of —
+◐ in the ledger, and `@agent` the command with them. The prompt reaches the terminal through a
+0600 private file, not argv (a review-fix); the one exception is `claude --bg <prompt>`, where the
+prompt is in claude's own argv by the core launcher's contract.
 
 ### 10. Ghost text and suggestions — *autocomplete wired in round 8, with recorded differences*
 Autocomplete's ghost now shows at the caret as its own preedit in grey (the C bridge's preedit gained a
@@ -194,7 +276,7 @@ the Mac stand: the Mac draws its own grey text in the field and can be told ther
 learn there is no room, so `ghostNotShown` is never answered; and while the panel's own input line owns
 the preedit, the ghost falls back to the panel's auxiliary line (IBus shows one preedit per engine).
 Still open: the completion sources (plugins, code keywords/snippets) aren't wired as suggestion
-providers.
+providers — ghost text and the suggestions setting are ◐.
 
 ### 11. Type-out (逐字上屏） — *wired in round 8, with recorded differences*
 A result now types out through the core's own plan (rate, varies, mistakes — the More page's switches,
@@ -203,7 +285,10 @@ engine's own pump, so the pacing is real commits and deletes, not synthetic key 
 a reset or an incoming commit/replace flushes the rest at once (the plan's slips' residue deleted
 first); losing the field drops the rest with a log line. The differences from the Mac stand: the Mac's
 Typist reads the field as it goes and adapts — here nothing reads the field mid-typing, so if the app
-moves the caret the rest still goes to where the caret then stands.
+moves the caret the rest still goes to where the caret then stands. Where the client gives no
+surrounding text (XIM), the plan's mistakes are not typed at all — deleting a slip there would
+delete the wrong characters, since `deleteSurroundingText` is ignored over that bridge — so
+type-out is ◐.
 
 ### 12. The Rime wrapper's depth — *landed in round 9, two remainders*
 The wrapper now does what the Mac's does: deployment runs in the background (a cold user folder takes
@@ -221,24 +306,43 @@ settings stamp, so an authoring change redeploys like a settings change. What st
 sync has no automatic trigger (no iCloud counterpart), so it runs when asked and not otherwise.
 
 ### 13. Packaging, updates, onboarding
-**The package is acceptance-proven (round 11).** `Linux/packaging/` holds `build-deb.sh`, which
-builds `out/allinoneime_0.7.7_amd64.deb`: the release build staged by the Makefile's own install,
-plus the two things this platform has no packages for — librime 1.16.1 and the Swift runtime —
-carried under `/usr/lib/allinoneime` with the binaries' rpath pointed there, and a `Depends` of the
-distro's own libraries; `install.sh`/`uninstall.sh` are the from-source route, and the folder's
-README gives the enable steps that correspond to the Mac's first-run "add the input source" step.
-Round 11 installed it into a clean state (the owner's explicit go-ahead) and typed through it — and
-the clean machine caught what round 10's listing could not: the first package's binaries could not
-start at all, missing three Swift libraries (`libswift_Builtin_float`, `lib_FoundationICU`,
-`libswiftSynchronization`) that the carried Foundation libraries need and a build-machine `ldd`
-never shows as missing. `build-deb.sh` now carries the full closure and fails its own build if the
-staged runtime does not resolve; the rebuilt package (64 MB) installed with no dependency problems,
-its engine composed and ran the whole `@improve`/`@question` chain against the stub, and `dpkg -r`
-removed every file it owned. Still missing outright: an updater, a first-run window (the Mac's four
-steps: add the input source, permissions, connect an AI, try typing — the README covers the first
-on paper), and the voice assets in the package (whisper's binary and model, ~490 MB, stay an add-on
-the README points at). IBus registration itself works (the component XML installs and the engine is
-selectable).
+**The package builds with its data asserted in it (round 11; rebuilt honestly in the review-fix
+pass).** `Linux/packaging/` holds `build-deb.sh`, which builds `out/allinoneime_<version>_amd64.deb`:
+the release build staged by the Makefile's own install — rime-ice's data and Quick's staged files
+(rime-quick's schema/dictionaries, rime-cangjie's base dictionary, rime-essay's `essay.txt`, plus the
+shell's `default.custom.yaml` and removed-candidates Lua) installed into
+`/usr/share/allinoneime/rime`, so Quick types from the package alone — plus the two things this
+platform has no packages for, librime 1.16.1 (its lua/octagram/predict plugins linked into the one
+`.so`, verified by symbol at build time) and the Swift runtime, carried under `/usr/lib/allinoneime`
+with every binary's and carried library's rpath `$ORIGIN`-relative. `Depends` names the distro
+libraries and the runtime tools the shell shells out to (`ibus-gtk3`, `libx11-6`, `alsa-utils`,
+`libsecret-tools`, `wl-clipboard`, `xdg-utils`, `xclip`, `libnotify-bin`, …); third-party notices
+(rime-ice/quick/cangjie/essay, librime and its plugins, the Swift runtime) ship in
+`/usr/share/doc/allinoneime/`; the autostart entry is a declared conffile; `postinst`/`postrm`
+refresh the IBus registry cache and the desktop database. `install.sh`/`uninstall.sh` are the
+from-source route, removing exactly `packaging/installed-files.txt` (never the voice package's
+tree), and the folder's README gives the enable steps that correspond to the Mac's first-run "add
+the input source" step.
+Round 11 installed an earlier build into a clean state (the owner's explicit go-ahead) and typed
+through it — and the clean machine caught what round 10's listing could not: the first package's
+binaries could not start at all, missing three Swift libraries (`libswift_Builtin_float`,
+`lib_FoundationICU`, `libswiftSynchronization`) that the carried Foundation libraries need and a
+build-machine `ldd` never shows as missing. The two-reviewer audit then found the shipped package
+carried *no rime data at all* (the Makefile's default data path was wrong, the miss was a log note,
+and the build's output was swallowed). The build now shows its output, fails when data is missing,
+verifies the staged closure with `ldd` and no `LD_LIBRARY_PATH` (and refuses libraries resolving
+to the build machine's trees), and `packaging/check-package.sh` asserts the staged tree and the
+finished `.deb` — data incl. Quick, manifest, Depends, conffiles, notices — before the build
+reports success. The rebuilt package's contents are verified that way; a clean-state install of
+*this* build has not been re-run, so the `.deb`, the uninstall path and the clean-state acceptance
+are ◐ in the ledger until it is. The two `.deb` files currently in `packaging/out/`
+(`allinoneime_0.7.7_amd64.deb` and `allinoneime-voice_0.7.7_amd64.deb`, built 2026-12-10) are
+exactly those rebuilt packages awaiting that clean-state install verification — not release
+artifacts, and not leftovers of an older build. The updater is ◐ likewise: the schedule-gated check runs and
+fetched the live signed manifest (round 12), but a new version arrives as a new package — there is
+no self-installing update as on the Mac. A first-run window stands (round 12), and the voice assets
+ship as the separate `allinoneime-voice` package (its model hash-pinned at build time). IBus
+registration itself works (the component XML installs and the engine is selectable).
 
 ### 14. Not portable by nature (said once, plainly)
 iCloud sync, Apple Notes/iMessage/EventKit, the Apple on-device model, and the hosted cloud's sign-in are
@@ -266,80 +370,135 @@ destinations, a local model behind the same seam), not ports; nothing here prete
    `.deb`'s clean-state install acceptance — which caught and fixed a package whose binaries could
    not start on a clean machine, as gap 13 records.)*
 
-A changelog fragment (`changes/<slug>.md`, AGENTS.md rule 15) is owed for these rounds' user-visible
-changes (round 11's packaging fix included); it lives outside `Linux/` and is left for the branch
-this work lands on.
+The changelog fragment for these rounds' user-visible changes (AGENTS.md rule 15) is written at
+`Linux/changes/linux-port.md` — inside `Linux/` because this work is confined there; on merge it
+moves to the repository's `changes/linux-port.md` unchanged.
 
-## The ledger （一比一总账， round 11, 2026-12-09)
+## The ledger （一比一总账， review-fix pass, 2026-12-10)
 
-Every named, checkable item in the inventory above, counted once, with its state after round 11.
-Settings are counted by their 55 indexed spots (not by the ~95 sub-items behind them — that is the
-counting basis, and it is why this total is 148 and not the ~160 the spot-and-sub-item mix suggests).
+Every named, checkable item in the inventory above, counted once, with its state after round 12 and
+the five-batch review-fix pass. Settings are counted by their 55 indexed spots (not by the ~95
+sub-items behind them — that is the counting basis, and it is why this total is 148 and not the ~160
+the spot-and-sub-item mix suggests).
 Marks: **✓ aligned** (works as the Mac's does, within the differences the gaps record) · **◐ partial**
 (works with a recorded degradation, a missing window control, or only a stub/fake counterpart
 verified) · **eco** (Apple-ecosystem by nature, gap 14) · **✗ missing**.
 
-**Settings — 55 spots: ✓ 29 · ◐ 20 · eco 2 · ✗ 4**
+The review-fix pass moved 36 items from ✓ to ◐ (104 − 36 = 68, 38 + 36 = 74; eco and ✗ unchanged),
+and the batch-6 recheck moved 4 more the same way (apiKey and clipboardHistory in Settings,
+improve and translate in Commands — each now carrying the ◐ of the platform piece under it:
+68 − 4 = 64, 74 + 4 = 78).
+None is a new breakage: most are the ledger's own ◐ definition applied where round 12 had recorded
+✓ for stub/fake-verified or degradation-carrying items, and the rest are the pass's deliberate
+safety trades (unknown content type not read, generic notification words, concealed copies not
+recorded) and the rebuilt package awaiting a fresh clean-state install. Each ◐ names its reason in
+the gaps above.
+
+**Settings — 55 spots: ✓ 24 · ◐ 29 · eco 2 · ✗ 0**
 - Common (9): inputLanguages ✓ · pinyinScheme ◐ · chineseCharacters ◐ · switchKey ◐ ·
-  candidateLayout ◐ · magicKey ✓ · outputLanguages ◐ · clipboardHistory ✓ · autocomplete ✓
+  candidateLayout ◐ · magicKey ✓ · outputLanguages ◐ · clipboardHistory ◐ (no targets tool → not recorded, gap 6) · autocomplete ✓
 - Input & keys (7): fuzzyPinyin ◐ · personalDictionaries ✓ · removedCandidates ◐ ·
   textReplacements eco · englishWords ◐ · codingLanguage ◐ · actionKey ◐
-- Suggestions (3): suggestions ✓ · suggestionsInsert ✓ · appInserts ✓
-- Privacy (7): hideSensitive ✓ · wordsToHide ✓ · appsWithoutAI ✓ · pageContext ✓ ·
-  learnEnglishWords ✓ · learned ◐ · installID ✓
-- Interface (4): menuBarIcon ◐ · interfaceLanguage ✗ · iCloudSync eco · keyHints ✗
-- Advanced (5): typeOut ✓ · useSelection ◐ · previousAppSettings ✓ · configFile ✓ · rimeFolder ◐
-- AI (11): provider ✓ · model ✓ · apiKey ✓ · awsProfile ◐ · baseURL ✓ · testConnection ✗ ·
-  rewriteStyles ✓ · improveTranslates ✓ · jargonList ◐ · questionContinueIn ✓ · rememberQuestions ✓
+- Suggestions (3): suggestions ◐ (completion sources unwired, gap 10) · suggestionsInsert ✓ ·
+  appInserts ✓
+- Privacy (7): hideSensitive ✓ · wordsToHide ✓ · appsWithoutAI ◐ (WM_CLASS key space, gap 4) ·
+  pageContext ◐ (selection reading's limits, gap 3) · learnEnglishWords ✓ · learned ◐ ·
+  installID ✓
+- Interface (4): menuBarIcon ◐ · interfaceLanguage ◐ (untranslated strings stay English, gap 4) ·
+  iCloudSync eco · keyHints ✓
+- Advanced (5): typeOut ✓ · useSelection ◐ · previousAppSettings ◐ (WM_CLASS key space) ·
+  configFile ✓ · rimeFolder ◐
+- AI (11): provider ✓ · model ✓ · apiKey ◐ (the Secret Service store's degradation, gap 1) · awsProfile ◐ · baseURL ✓ · testConnection ✓ ·
+  rewriteStyles ✓ · improveTranslates ✓ · jargonList ◐ · questionContinueIn ◐ (no signed-in CLI
+  verified, gap 2) · rememberQuestions ✓
 - Commands (6): customCommands ✓ · agent ✓ · notes ✓ · plugins ◐ · scriptExtensions ◐ ·
   extensionSources ✓
-- About (3): updates ◐ · troubleshoot ◐ · reportIssue ✗
+- About (3): updates ◐ · troubleshoot ◐ · reportIssue ◐
 
-**Commands — 19: ✓ 12 · ◐ 4 · eco 1 · ✗ 2**
-- Built in (14): improve ✓ · translate ✓ · question ✓ · agent ✓ · open ✓ · reply ◐ · note ✓ ·
-  reminder ✓ · js ✓ · tasks ✗ · settings ✗ · imessage eco · reportIssue ◐ · stats ✓
+**Commands — 19: ✓ 6 · ◐ 12 · eco 1 · ✗ 0**
+- Built in (14): improve ◐ · translate ◐ (the AI pipeline's ◐ below: cloud endpoint unverified, gap 1) · question ◐ (CLI answers unverified signed-in, gap 2) ·
+  agent ◐ (background/hand-off gated on sign-in, gap 9) · open ◐ (content index bounded, gap 7) ·
+  reply ◐ · note ◐ (Notion target by hand, gap 8) · reminder ◐ (generic notification words,
+  gap 8) · js ✓ · tasks ◐ · settings ✓ · imessage eco · reportIssue ◐ · stats ✓
 - Plus (5): edit ✓ · custom ✓ · plugin ◐ · script ◐ · snippet ✓
 
-**Input behaviour — 40: ✓ 28 · ◐ 8 · eco 0 · ✗ 4**
-- ✓: full pinyin · shuangpin · the English word engine · candidate paging · number selection ·
-  candidate deletion by right-click · candidate deletion by ⌃⌦ · deleted candidates persisting ·
-  word learning · the fuzzy-pinyin patch · the schema list following the config · background
-  deployment · drafts kept across focus · the Magic Key list and its filtering · per-command
-  panels · selection reading · selection replacement · the password-field rule · the clipboard
-  panel for texts · ghost text · type-out · hold-to-talk voice · on-device recognition · per-app
-  learned starts · notices · session timers · copy/open outputs · English word learning
+**Input behaviour — 40: ✓ 21 · ◐ 19 · eco 0 · ✗ 0**
+- ✓: full pinyin · shuangpin · the English word engine · candidate paging (index proof below) ·
+  number selection · candidate deletion by right-click · candidate deletion by ⌃⌦ · deleted
+  candidates persisting · word learning · the fuzzy-pinyin patch · the schema list following the
+  config · background deployment · drafts kept across focus · the Magic Key list and its filtering ·
+  per-command panels · the clipboard panel for texts · on-device recognition (file-source
+  verified, gap 5) · session timers · copy/open outputs · English word learning · Quick （速成； ✓ on the condition its data is present — it ships in
+  the package's shared rime folder, gap 13; a pack-only install without the staged data has no Quick)
 - ◐: Zhuyin · Wubi · learned-word sync (manual only) · the simplified/traditional patch · the
   shape-code patch · hands-free voice · the status menu (the IBus panel's, not our own) · the
-  panel's input line (an IBus preedit)
-- ✗: Quick （速成 — its rime-quick data is the Mac language pack's, not rime-ice's) · clipboard
-  images · voice live partials · composition over the XIM bridge
+  panel's input line (an IBus preedit) · composition over the XIM bridge (GTK XIM clients compose
+  and commit; native Xt/Xlib XIM clients still receive Latin only — IBus's bridge, not the shell) ·
+  selection reading (unknown content type not read, gap 3) · selection replacement (likewise) ·
+  the password-field rule (safe-side semantics, gap 3) · ghost text (gap 10) · type-out (gap 11) ·
+  hold-to-talk voice (microphone unverified, gap 5) · per-app learned starts (WM_CLASS key space) ·
+  notices (generic words in bubbles) · clipboard images (dimensions, no thumbnails, gap 6) ·
+  voice live partials (re-recognition, not streaming, gap 5)
 
-**Platform services — 26: ✓ 19 · ◐ 2 · eco 1 · ✗ 4**
-- ✓: the Secret Service key store · the AI provider pipeline (stub-verified, gap 1) · Claude
-  sessions (fake-verified, gap 2) · Codex sessions (fake-verified) · Kiro sessions
-  (fake-verified) · `@open`'s app index · `@open`'s file-name index · `@open`'s content index ·
-  `@open`'s history · clipboard read/write · the clipboard history store · notes to a Markdown
-  folder · the reminder store · reminder firing · terminal launching · program-installed answers ·
-  the Week stats store · the voice recognition service · the autocomplete store
-- ◐: Antigravity sessions (file-based sign-in only, gap 2) · Notion notes (target resolved by
-  hand, gap 8)
+Candidate paging's index semantics, proved from the code: the bridge hands the panel model's rows
+to the C side in order (`SessionBridge.showPanel`), the C side appends them to the lookup table in
+that order and sets the table's cursor to the model's highlighted index (`cb_candidates` in
+`IBus/engine.c`), and a click comes back as IBus's `candidate_clicked` index into that same table,
+passed unchanged to the session's `.pick(index)` / `.delete(index)`. One index space — absolute in
+the rows last shown — on both sides; the table's page size (10) only pages the display and never
+renumbers a row, so a click on a later page picks the row it shows. (Mouse paging through a real
+GNOME panel remains in the unverified scope at the top.)
+
+**Platform services — 26: ✓ 10 · ◐ 14 · eco 1 · ✗ 1**
+- ✓: `@open`'s app index · `@open`'s file-name index · `@open`'s history · the clipboard history
+  store (the store; recording is ◐ where no targets tool exists, gap 6) · notes to a Markdown folder · the reminder store · terminal launching ·
+  program-installed answers · the Week stats store · the autocomplete store
+- ◐: the Secret Service key store (no keyring → saves fail; rollback untested by fault injection,
+  gap 1) · the AI provider pipeline (stub round 4; a real local model round 12; a cloud endpoint
+  unverified, gap 1) · Claude sessions (fake round 5; real binary to its sign-in demand round 12,
+  gap 2) · Codex sessions (likewise) · Kiro sessions (likewise) · Antigravity sessions (file-based
+  sign-in only, gap 2) · `@open`'s content index (bounded, own data excluded, gap 7) · clipboard
+  read/write (Wayland path unexercised, gap 6) · reminder firing (generic words, bubble
+  bus-verified only, gap 8) · the voice recognition service (microphone unverified, gap 5) ·
+  contacts (read-only vCard subset, gap 8) · Notion notes (target resolved by hand, gap 8) ·
+  background agents (`@tasks`' service half: the monitor is built and unit-tested and the panel
+  opens; it lists real Claude background sessions, and this machine has none until Claude is
+  signed in) · the Claude session hand-off (built and unit-tested; a live hand-off needs a live
+  Claude session — the same sign-in gate)
 - eco: messages (iMessage)
-- ✗: background agents (`@tasks`) · the Claude session hand-off · contacts · icons on `@open`'s rows
+- ✗: icons on `@open`'s rows — **cannot be done**: IBus's lookup-table protocol carries
+  `IBusText` only; the headers put icons on `IBusEngineDesc` and `IBusProperty`, never on a
+  candidate. No IBus engine can show one.
 
-**Installer & onboarding — 8: ✓ 4 · ◐ 0 · eco 1 · ✗ 3**
-- ✓: the enable-steps README · the `.deb` (built; clean-state install acceptance passed, round 11,
-  gap 13) · the uninstall path (exercised in round 11's clean test: every owned file verified
-  gone) · the clean-state install acceptance itself · eco: the permission Doctor · ✗: a first-run
-  window · an updater · the voice assets inside the package
+**Installer & onboarding — 8: ✓ 3 · ◐ 4 · eco 1 · ✗ 0**
+- ✓: the enable-steps README · a first-run window (round 12) · the voice assets in a package
+  (the separate `allinoneime-voice` .deb, model hash-pinned)
+- ◐: the `.deb` (rebuilt with data asserted in it; clean-state install of this build pending,
+  gap 13) · the uninstall path (manifest-aligned and checked; exercised on the round-11 build) ·
+  the clean-state install acceptance itself (round 11's build) · an updater (check verified;
+  installs arrive as packages, gap 13)
+- eco: the permission Doctor
 
-**Total — 148 items: ✓ 92 aligned · ◐ 34 partial · eco 5 ecosystem-only · ✗ 17 still missing.**
-(Round 11 moved three items: the clean-state install acceptance ✗ → ✓, and the `.deb` and the
-uninstall path ◐ → ✓, their recorded partiality having been exactly the acceptance this round ran.
-89 + 3 = 92, 36 − 2 = 34, 18 − 1 = 17; the total still foots to 148.)
-The 17 missing, by name: the settings window's interface language and key hints; the AI page's Test
-connection; the About page's report-issue surface; `@tasks`; `@settings` (the bridge logs it as an
-open it has no window for); Quick （速成）; clipboard images; voice live partials; composition over
-the XIM bridge; background agents; the Claude session hand-off; contacts; icons on `@open`'s rows;
-a first-run window; an updater; the voice assets inside the package. (Background agents and
-`@tasks` are one feature seen from two areas — the services list and the command list — and are
-counted in both, as the areas are inventoried.)
+**Total — 148 items: ✓ 64 aligned · ◐ 78 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
+(24 + 6 + 21 + 10 + 3 = 64; 29 + 12 + 19 + 14 + 4 = 78; 64 + 78 + 5 + 1 = 148.)
+The one still missing, by name: icons on `@open`'s rows — not unfinished but impossible on this
+platform, for the protocol reason recorded above. Two findings ride along: installing a language
+pack through Core's `LanguagePackLibrary` always fails on a GNU-tar system (its `unpack` passes
+bsdtar-only flags to `/usr/bin/tar`); the CLI's `pack install` falls back to the same steps with
+the system tar, restricted to that known failure, and the fallback is verified. And the published
+zh-pinyin 1.0.0 pack contains no Quick data (Core's comments put it in 1.1.0, unpublished); Quick's
+data is staged from the same upstreams the pack is built from — and now also ships in the `.deb`'s
+shared rime folder — the installed pack winning where it has the file.
+
+**Tests.** The Linux package's suite is the count `swift test` reports on this tree (188 tests at
+the review-fix pass's end: the 151 the first four batches left, plus the later batches'
+regressions; the old 65/65 and 82 figures in acceptance rounds are those rounds' counts, not
+today's). File-size debt (AGENTS.md rule 8, 400 lines of code): `SessionBridge.swift` (one state
+machine whose private state every method shares — splitting it into extensions would widen that
+state's access for no behaviour gain), `LinuxOpenSearch.swift` (one search class over one index)
+and `Settings/allinoneime-settings` (one standalone GTK script, installed as a single file; a
+module split changes the install shape) stand over the line with those reasons recorded;
+`RimeEngine`/`RimeServiceLinux`, the clipboard, voice and CLI helpers were split under it in this
+pass. Shipped Swift contains no `try!`/`as!` (a packaging test greps for them); the shell's
+user-facing strings go through `tr()`, the settings window through its translation table
+(untranslated strings stay English — interfaceLanguage's ◐), and the CLI is English-only.

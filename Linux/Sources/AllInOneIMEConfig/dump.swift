@@ -33,7 +33,12 @@ func dumpJSON(_ config: Config) -> String {
             "model": raw?.model ?? config.settings(for: provider).model ?? "",
             "modelIsSet": raw?.model != nil,
             "defaultModel": ProviderSettings.defaults(for: provider).model ?? "",
-            "baseURL": raw?.baseURL ?? "",
+            // Redacted: the dump is read by the window, but also lands in logs and bug
+            // reports, and a base URL's path can carry a gateway token. The window shows
+            // this and sends a base-url step only where the field was actually edited
+            // (or emptied, to clear) — an untouched redacted value is never written back.
+            "baseURL": raw?.baseURL.map { LinuxConfigValidation.redactedBaseURL($0) } ?? "",
+            "baseURLIsSet": raw?.baseURL != nil,
             "defaultBaseURL": ProviderSettings.defaults(for: provider).baseURL ?? "",
             "keyState": keyState(provider),
         ]
@@ -46,6 +51,7 @@ func dumpJSON(_ config: Config) -> String {
         "backend": config.questionSessionAgent?.rawValue ?? "provider",
         "backends": ["provider"] + QuestionBackend.sessionAgents.map(\.rawValue),
         "autocomplete": config.autocomplete,
+        "uiLanguage": config.uiLanguage ?? "system",
         "trigger": config.commandTrigger,
         "triggers": Config.commandTriggers,
         "defaultInput": config.defaultInput.rawValue,
@@ -58,7 +64,11 @@ func dumpJSON(_ config: Config) -> String {
             "maxLimit": Config.clipboardHistoryLimits.upperBound,
         ],
     ].merging(pagesDump(config)) { _, new in new }
+    // A dump that can't be encoded is an error the window must hear (its exit code and
+    // stderr), never a silent "{}" it would render as every setting at its default.
     guard let data = try? JSONSerialization.data(withJSONObject: view, options: [.sortedKeys]),
-          let text = String(data: data, encoding: .utf8) else { return "{}" }
+          let text = String(data: data, encoding: .utf8) else {
+        fail("the settings can't be written as JSON")
+    }
     return text
 }

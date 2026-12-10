@@ -42,6 +42,13 @@ public struct LinuxMarkdownNotesDestination: NoteDestination {
     /// over the saved Markdown files finds. The session has no note-search seam (`SessionServices` asks a
     /// destination only to save and to check), so this is the shell's own answer, kept beside the
     /// destination for whoever lists notes here — and what the tests read a save back with.
+    /// The most of one note read while searching, the most files looked at, and the most
+    /// matches returned: a search is a look through notes, not a whole-disk scan, and a
+    /// planted multi-gigabyte `.md` (or a symlink to one) must not hold it.
+    static let maxSearchFileBytes = 1024 * 1024
+    static let maxSearchFiles = 2_000
+    static let maxSearchResults = 100
+
     public static func search(_ query: String, in folder: URL) -> [SavedNoteRef] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return [] }
@@ -49,8 +56,11 @@ public struct LinuxMarkdownNotesDestination: NoteDestination {
             at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         return files
             .filter { $0.pathExtension.lowercased() == "md" }
+            .prefix(maxSearchFiles)
             .compactMap { file -> (ref: SavedNoteRef, modified: Date)? in
-                guard let text = try? String(contentsOf: file, encoding: .utf8),
+                // Bounded, regular files only, symlinks never followed.
+                guard let data = LinuxPrivateFiles.readBounded(file, limit: maxSearchFileBytes),
+                      let text = String(data: data, encoding: .utf8),
                       text.lowercased().contains(needle) else { return nil }
                 let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate ?? .distantPast
@@ -60,6 +70,7 @@ public struct LinuxMarkdownNotesDestination: NoteDestination {
                 return (SavedNoteRef(id: file.absoluteString, title: title), modified)
             }
             .sorted { $0.modified > $1.modified }
+            .prefix(maxSearchResults)
             .map(\.ref)
     }
 }

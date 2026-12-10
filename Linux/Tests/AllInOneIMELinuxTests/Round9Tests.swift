@@ -55,7 +55,7 @@ import Testing
         let store = LinuxWeekStatsStore(fileURL: file, backend: salt.backend, now: { self.now }, calendar: calendar)
         store.stats.recordTypedCharacters(42)
         store.stats.recordCommand(id: "improve", source: .builtIn, bundleID: "org.example.Mousepad", usedAI: true)
-        store.flush()
+        store.flushAndWait()
 
         // The file is there, private, and carries no salt — only which salt (`saltCheck`).
         #expect(FileManager.default.fileExists(atPath: file.path))
@@ -80,7 +80,7 @@ import Testing
         let store = LinuxWeekStatsStore(fileURL: file, backend: salt.backend, now: { self.now }, calendar: calendar)
         store.stats.recordTypedCharacters(7)
         store.stats.recordCommand(id: "improve", source: .builtIn, bundleID: "org.example.Mousepad", usedAI: false)
-        store.flush()
+        store.flushAndWait()
 
         // The keyring now holds another salt (this one's lost): the apps counted with the old one are
         // dropped, as the core's rule is, and the counts stand.
@@ -98,7 +98,7 @@ import Testing
         let salt = MemorySalt()
         let store = LinuxWeekStatsStore(fileURL: file, backend: salt.backend, now: { self.now }, calendar: calendar)
         store.stats.recordCommand(id: "improve", source: .builtIn, bundleID: "org.example.Mousepad", usedAI: false)
-        store.flush()
+        store.flushAndWait()
 
         // The keyring can't be read (locked): the apps kept are kept as they are, and none is counted
         // this run — a second app doesn't join them.
@@ -131,11 +131,21 @@ import Testing
         salt.value = Data(repeating: 3, count: 32).base64EncodedString()
         #expect(LinuxWeekSalt.read(backend: salt.backend) == .held(Data(repeating: 3, count: 32)))
         salt.value = "not a salt"
-        #expect(LinuxWeekSalt.read(backend: salt.backend) == .none)
+        // An item that isn't a salt is invalid, not none: it must not be overwritten as if absent.
+        #expect(LinuxWeekSalt.read(backend: salt.backend) == .invalid)
         salt.readFails = true
         #expect(LinuxWeekSalt.read(backend: salt.backend) == .unread)
     }
 
+    /// Scope note (batch 7): this one test — and any test constructing
+    /// `SessionServices.linux` — touches the process's shared store by
+    /// design: making it reads the real `usage.json` and the real salt from
+    /// the Secret Service (where a session bus answers). It asserts identity
+    /// only and records nothing, so it writes nothing; the store's behaviour
+    /// itself is tested above over temp files and a memory backend. It is
+    /// not isolated from the developer's data directory, and a corrupt real
+    /// `usage.json` would be moved aside by the shared store's making, as it
+    /// would at the engine's start.
     @Test func theServicesWeekStatsIsTheSharedStore() {
         #expect(SessionServices.linux(engine: StandInEngine()).weekStats === LinuxWeekStatsStore.shared.stats)
     }
@@ -165,7 +175,7 @@ import Testing
                                                systemdAvailable: { false }, toolPath: "/bin/true",
                                                notify: { _, body in notified.withLock { $0.append(body) } })
         #expect(scheduler.fireDue().map(\.id) == [due.id])
-        #expect(notified.withLock { $0 } == ["喝水"])
+        #expect(notified.withLock { $0 } == [tr("提醒时间到了", "Reminder due")])  // generic: no title in argv
         #expect(store.reminder(id: due.id)?.fired != nil)
         // Never twice, and the others stand unfired.
         #expect(scheduler.fireDue().isEmpty)
@@ -184,9 +194,14 @@ import Testing
                                                systemdAvailable: { true }, toolPath: "/usr/libexec/allinoneime-config",
                                                notify: { _, _ in })
         scheduler.arm(stored)
+        // Arming writes off the caller's thread: wait for the units to land.
+        for _ in 0..<40 where !FileManager.default.fileExists(
+            atPath: systemdDir.appendingPathComponent("allinoneime-reminder-\(stored.id).timer").path) {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         let service = try String(contentsOf: systemdDir.appendingPathComponent("allinoneime-reminder-\(stored.id).service"), encoding: .utf8)
         let timer = try String(contentsOf: systemdDir.appendingPathComponent("allinoneime-reminder-\(stored.id).timer"), encoding: .utf8)
-        #expect(service.contains("ExecStart=/usr/libexec/allinoneime-config remind-fire \(stored.id)"))
+        #expect(service.contains("ExecStart=\"/usr/libexec/allinoneime-config\" remind-fire \"\(stored.id)\""))
         #expect(timer.contains("OnCalendar=\(LinuxReminderScheduler.calendarStamp(due))"))
         #expect(timer.contains("Persistent=true"))
 
@@ -194,27 +209,29 @@ import Testing
         let otherDir = folder.appendingPathComponent("none", isDirectory: true)
         LinuxReminderScheduler(store: store, systemdDir: otherDir, systemdAvailable: { false },
                                toolPath: "/usr/libexec/allinoneime-config", notify: { _, _ in }).arm(stored)
+        Thread.sleep(forTimeInterval: 0.3)
         #expect(!FileManager.default.fileExists(atPath: otherDir.path))
     }
 
     @Test func controlForwardDeleteRemovesTheHighlightedCandidateAndKeepsIt() throws {
-        // The config file is the real one (the shell's writer writes there): kept aside and put
-        // back, once the writer's own write has landed.
-        let configURL = Config.defaultURL
-        let keptAside = try? Data(contentsOf: configURL)
-        defer {
-            Thread.sleep(forTimeInterval: 2)
-            if let keptAside { try? keptAside.write(to: configURL) }
-        }
+        // The writer writes a config file in a temporary folder, injected here:
+        // this test never touches the real config (it once kept it aside, slept,
+        // and restored it — and left a test config behind where none had been).
+        let folder = tempFolder("ctrl-del")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let configURL = folder.appendingPathComponent("config.json")
+        let writer = EnglishWords.Writer()
         let client = RecordingIBusClient()
         var services = SessionServices.linux(engine: StandInEngine())
-        let load = services.loadSettings
         services.loadSettings = {
-            var config = load()
+            var config = Config.fresh
             config.inputLanguages = [.chinese, .english]
             config.defaultInput = .chinese
             return config
         }
+        services.removeCandidate = { writer.remove($0, at: configURL) }
+        services.learnEnglishWord = { writer.learn($0, at: configURL) }
+        services.unwrittenRemovals = { writer.unwrittenRemovals(at: configURL) }
         let bridge = SessionBridge(client: client, services: services)
         bridge.focusIn()
         for character in "nihao" {
@@ -226,13 +243,9 @@ import Testing
         let handled = bridge.key(keyval: 0xFFFF, keycode: 0, state: IBusKeyMapping.controlMask, characters: "")
         #expect(handled)
         #expect(client.candidates?.rows.map(\.text).contains("你好") == false)
-        // And it is kept: the writer puts it on the config file's list a moment later.
-        var landed = false
-        for _ in 0..<20 where !landed {
-            Thread.sleep(forTimeInterval: 0.25)
-            landed = ((try? Config.load(from: configURL)) ?? .default).removedCandidates.contains("你好")
-        }
-        #expect(landed)
+        // And it is kept: the writer puts it on the (temporary) config file's list.
+        writer.flush()
+        #expect(((try? Config.load(from: configURL)) ?? .default).removedCandidates.contains("你好"))
     }
 
     @Test func theStoreSeesWhatAnotherProcessWrote() {

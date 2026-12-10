@@ -1,93 +1,6 @@
 import AllInOneIMECore
 import Foundation
-
-/// Voice input on Linux (gap 5): the counterpart of the Mac's `VoiceInput`/`DictationSession`, behind the
-/// same seams — the session asks `SessionServices.voiceSupported` and `isVoiceKeyHeld`, starts and stops a
-/// dictation through `PlatformAction.startVoice`/`stopVoice`/`cancelVoice`, and hears it back as
-/// `SessionEvent.voice` updates.
-///
-/// The recognizer is whisper.cpp (`whisper-cli`) with its `small` model: local and offline, like the Mac's
-/// on-device SpeechAnalyzer — audio is recorded to a private temp file, recognized on this machine, and the
-/// file deleted; nothing is uploaded anywhere. (`small`, not `base`: on the acceptance's spoken sentence
-/// `base` returned broken Chinese where `small` returned the sentence — the model choice is recorded in
-/// the acceptance.) Live partials, in the shape the tool allows: whisper.cpp recognizes a finished file,
-/// not a stream, so while listening the recording so far is re-recognized every few seconds and shown as
-/// the volatile text (`VoiceUpdate.text`) — the words can shift as more audio lands, exactly what a
-/// volatile partial means — and `stop` runs the final pass over the whole recording. One honest
-/// difference from the Mac remains: the terms here have no hands-free pair (the right Ctrl is held, as on
-/// Windows — `ModifierRoles.windows`), so dictation is hold-to-talk only.
-///
-/// Where the pieces live: the environment (`AIOIME_WHISPER_BIN` / `AIOIME_WHISPER_MODEL`) first — the
-/// acceptance points them at the workspace build — then the install the IBus Makefile makes
-/// (`/usr/local/share/allinoneime/voice/`: `whisper-cli` and `ggml-small.bin`), then the voice package's
-/// (`/usr/share/allinoneime/voice/`, the `allinoneime-voice` .deb), then a `voice` folder in the data
-/// directory, where a user can put their own build and model. `voiceSupported` is exactly "both
-/// found": with neither, the session never arms the voice key, as on a Mac without the speech model.
-
-/// Whether the voice key (the right Ctrl, the terms' voice key here) is down, as the bridge last saw it:
-/// the session asks when the hold timer fires (`SessionServices.isVoiceKeyHeld`). One for the process —
-/// the key is a physical fact, and every field's services read the same one, as the Mac reads the system.
-public final class LinuxVoiceKeyState: @unchecked Sendable {
-    public static let shared = LinuxVoiceKeyState()
-
-    private let box = LockedBox(false)
-
-    public init() {}
-
-    public var isHeld: Bool { box.withLock { $0 } }
-
-    public func setHeld(_ held: Bool) { box.withLock { $0 = held } }
-}
-
-/// Finding whisper.cpp and its model, and the language code each is asked for.
-public enum LinuxSpeechRecognizer {
-    /// The recognizer's program: the first executable found, in the order the header comment gives.
-    public static var binaryPath: String? { firstExecutable(candidates(for: "AIOIME_WHISPER_BIN", name: "whisper-cli")) }
-
-    /// Its model: the first file found, the same order (`AIOIME_WHISPER_MODEL`, then `ggml-small.bin`).
-    public static var modelPath: String? { firstFile(candidates(for: "AIOIME_WHISPER_MODEL", name: "ggml-small.bin")) }
-
-    /// Both halves found: voice input can work here.
-    public static var isAvailable: Bool { binaryPath != nil && modelPath != nil }
-
-    private static func candidates(for environmentKey: String, name: String) -> [String] {
-        var paths: [String] = []
-        if let override = ProcessInfo.processInfo.environment[environmentKey], !override.isEmpty {
-            paths.append(override)
-        }
-        paths.append("/usr/local/share/allinoneime/voice/\(name)")
-        paths.append("/usr/share/allinoneime/voice/\(name)")
-        paths.append(CorePaths.dataDir.appendingPathComponent("voice/\(name)").path)
-        return paths
-    }
-
-    private static func firstExecutable(_ paths: [String]) -> String? {
-        paths.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    private static func firstFile(_ paths: [String]) -> String? {
-        paths.first { FileManager.default.fileExists(atPath: $0) }
-    }
-
-    /// Whisper's code for the session's language (its Chinese is Mandarin, as the Mac's zh_CN is).
-    public static func languageCode(for language: Language) -> String {
-        switch language {
-        case .chinese: return "zh"
-        case .english: return "en"
-        case .french: return "fr"
-        case .korean: return "ko"
-        case .hindi: return "hi"
-        }
-    }
-
-    /// The recording a file source reads instead of the microphone, when the shell is being tested
-    /// (`AIOIME_VOICE_FILE`): the counterpart of the Mac `DictationSession`'s file source, which its
-    /// self-test plays into the recognizer. Never set outside a test.
-    public static var fileSource: URL? {
-        guard let path = ProcessInfo.processInfo.environment["AIOIME_VOICE_FILE"], !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path)
-    }
-}
+import Glibc
 
 /// One dictation, as the bridge drives it: `start` begins the hearing, `stop` ends it and the final
 /// transcript follows through the delivery, `cancel` drops it (nothing is delivered). A protocol so the
@@ -112,6 +25,14 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
     /// How often a partial pass runs while listening, and how much audio one needs before the first.
     static let partialInterval: TimeInterval = 2.5
     static let minimumPartialBytes = 16000  // half a second of 16 kHz mono samples
+    /// The longest dictation recorded: ten minutes of 16 kHz mono (about 19 MB). The
+    /// recorder is told the same limit (`arecord -d`), and a partial pass that finds the
+    /// file past it stops the dictation into its final pass — a held key, a stuck
+    /// recorder or a forgotten session must not fill the disk.
+    static let maxRecordingSeconds = 600
+    static let maxRecordingBytes = 16000 * 2 * maxRecordingSeconds
+    /// The most recognizer output one pass gathers (see `transcribe`).
+    static let maxTranscriptBytes = 1024 * 1024
 
     private let lock = NSLock()
     private var recorder: Process?
@@ -126,86 +47,190 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
     private var lastPartial = ""
     /// Set by `cancel`: nothing is delivered, and a running recognizer is ended.
     private var cancelled = false
+    /// Set by `stop`, before anything is queued: a start still queued or still
+    /// spawning its recorder stands down on seeing it, and the stop queued
+    /// behind it delivers the end exactly once (batch 7 blocking: a quick tap
+    /// used to leave the panel listening forever, and a stop landing mid-spawn
+    /// left the recorder running to its 600 s cap with partials delivering).
+    private var stopped = false
+    /// Test seams: a recorder program standing in for arecord, and a hook run
+    /// after the recorder is spawned but before it is registered — where a
+    /// stop landing mid-spawn is reproduced deterministically.
+    private let recorderPathOverride: String?
+    private let spawnHook: (@Sendable () -> Void)?
     private var delivered = false
+    /// `start` has run: a second one is a no-op, never a second recorder leaking the first.
+    private var started = false
+    /// The recording's size at the last partial pass, so an unchanged file (a paused or
+    /// dead recorder) is not re-recognized whole every interval.
+    private var lastPartialBytes = 0
     /// Every recognition runs here, one at a time: a partial never races the final pass.
     private let workQueue = DispatchQueue(label: "allinoneime.voice")
 
-    public init(id: Int, language: Language, deliver: @escaping @Sendable (VoiceUpdate) -> Void) {
+    public convenience init(id: Int, language: Language, deliver: @escaping @Sendable (VoiceUpdate) -> Void) {
+        self.init(id: id, language: language, deliver: deliver,
+                  recorderPathOverride: nil, spawnHook: nil)
+    }
+
+    init(id: Int, language: Language, deliver: @escaping @Sendable (VoiceUpdate) -> Void,
+         recorderPathOverride: String?, spawnHook: (@Sendable () -> Void)?) {
         self.id = id
         self.language = language
         self.deliver = deliver
+        self.recorderPathOverride = recorderPathOverride
+        self.spawnHook = spawnHook
     }
 
     public func start() {
+        let first: Bool = lock.withLock {
+            defer { started = true }
+            return !started && !cancelled && !delivered && !stopped
+        }
+        guard first else { return }
+        // Spawning arecord and reading a file source are process/file work, and
+        // `start` is called on the engine's thread: both run on the work queue.
+        // A stop/cancel that lands meanwhile bumps the generation and sets its
+        // flags, and the claimed start below stands down instead of recording
+        // into a dictation already ended.
+        let claimed = currentGeneration()
+        workQueue.async { [weak self] in
+            // Standing down here is safe only because a stop that caused it
+            // has its own block queued behind this one on the same serial
+            // queue, and that block delivers the end (`stop`).
+            guard let self, currentGeneration() == claimed,
+                  !lock.withLock({ cancelled || delivered || stopped }) else { return }
+            startClaimed()
+        }
+    }
+
+    private func startClaimed() {
+        LinuxPrivateFiles.sweepStaleTempFiles(prefix: "aioime-voice", suffix: ".pcm",
+                                              olderThan: 3600)
+        LinuxPrivateFiles.sweepStaleTempFiles(prefix: "aioime-voice-pass", suffix: ".wav",
+                                              olderThan: 3600)
         if let file = LinuxSpeechRecognizer.fileSource {
             // The test's file: its audio is played through the same passes a growing recording gets —
             // growing prefixes as partials, the whole of it at `stop` (the key let go says "deliver",
             // as the Mac's session finalizes what it heard when its key is released).
-            guard let wav = try? Data(contentsOf: file), let parts = LinuxWAV.pcm(of: wav) else {
-                finish(.failed("The voice test file could not be read"))
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber
+            guard let size, size.int64Value <= 100 * 1024 * 1024,
+                  let wav = try? Data(contentsOf: file), let parts = LinuxWAV.pcm(of: wav) else {
+                finish(.failed(tr("语音测试文件读不了", "The voice test file could not be read")))
                 return
             }
-            lock.withLock {
+            let standDown: Bool = lock.withLock {
+                if cancelled || delivered || stopped { return true }
                 sourcePCM = parts.pcm
                 sourceRate = parts.sampleRate
+                return false
             }
+            // Stood down: the stop queued behind this delivers the end.
+            guard !standDown else { return }
             scheduleFilePartials(generation: currentGeneration())
             return
         }
-        guard let arecord = Self.arecordPath else {
+        guard let arecord = recorderPathOverride ?? Self.arecordPath else {
             // No recorder on this machine: said now, as a failure the session shows — starting
             // silently and never answering would leave the panel listening forever.
-            finish(.failed("No microphone recorder (arecord) is installed"))
+            finish(.failed(tr("没有装录音工具（arecord）", "No microphone recorder (arecord) is installed")))
             return
         }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aioime-voice-\(id)-\(ProcessInfo.processInfo.processIdentifier).pcm")
+        // The recording is the user's voice: an exclusively created 0600 file under an
+        // unpredictable name in the runtime directory, never a guessable /tmp path a symlink
+        // could be planted on.
+        let url: URL
+        do {
+            let made = try LinuxPrivateFiles.makePrivateTempFile(prefix: "aioime-voice", suffix: ".pcm")
+            url = made.url
+            try? made.handle.close()
+        } catch {
+            finish(.failed(tr("麦克风打不开：", "The microphone could not be opened: ") + error.localizedDescription))
+            return
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: arecord)
         // 16 kHz mono raw PCM is what whisper.cpp reads best, and all a voice needs; raw, so the
         // file can be read while it grows (a WAV's header would only be finished at the end).
-        process.arguments = ["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", url.path]
+        process.arguments = ["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw",
+                             "-d", String(Self.maxRecordingSeconds), url.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            lock.withLock {
+            spawnHook?()
+            let standDown: Bool = lock.withLock {
+                if cancelled || delivered || stopped { return true }
                 recorder = process
                 recordingURL = url
+                return false
+            }
+            if standDown {
+                process.terminate()
+                Self.wait(process, timeout: 2)
+                try? FileManager.default.removeItem(at: url)
+                return
             }
             scheduleMicrophonePartials(generation: currentGeneration())
         } catch {
-            finish(.failed("The microphone could not be opened: \(error.localizedDescription)"))
+            try? FileManager.default.removeItem(at: url)
+            finish(.failed(tr("麦克风打不开：", "The microphone could not be opened: ") + error.localizedDescription))
         }
     }
 
+    /// Ends the dictation. Called on the engine's thread, so nothing here waits: the recorder
+    /// is stopped, waited out with a timeout and killed if it hangs, and the final pass run —
+    /// all on the work queue, behind any partial already running.
     public func stop() {
+        // `stopped` first, under the lock, before anything is queued: a start
+        // block still queued or a recorder still spawning sees it and stands
+        // down. What is stopped is taken where this block runs, not where
+        // `stop` was called — capturing the recorder at call time is what
+        // missed a recorder registered a moment later (mid-spawn), leaving it
+        // recording and this block with nothing to end. On the serial work
+        // queue the start block has either registered its recorder/source
+        // (taken here), stood down on `stopped` (nothing to take), or already
+        // delivered its failure; the last two end in the fallback `finish`,
+        // so a stopped dictation delivers finished/failed exactly once
+        // (`finish` itself is once-only, and a cancel suppresses it).
+        lock.withLock { stopped = true }
         _ = bumpGeneration()
-        let (recorder, url) = lock.withLock { () -> (Process?, URL?) in
-            defer { self.recorder = nil }
-            return (recorder, recordingURL)
-        }
-        if let recorder, recorder.isRunning {
-            // SIGINT is arecord's clean stop; the raw file holds everything up to it.
-            recorder.interrupt()
-            recorder.waitUntilExit()
-        }
-        if let pcm = lock.withLock({ sourcePCM }) {
-            finishFromPCM(pcm, rate: sourceRate)
-            return
-        }
-        if let url {
-            let pcm = (try? Data(contentsOf: url)) ?? Data()
-            try? FileManager.default.removeItem(at: url)
-            // A recording with nothing in it is a microphone that never opened — a machine with no
-            // sound device, as this VM is: said as such.
-            guard pcm.count >= 2 else {
-                finish(.failed("The microphone could not be opened"))
+        workQueue.async { [weak self] in
+            guard let self, !lock.withLock({ cancelled }) else { return }
+            let taken = lock.withLock { () -> (Process?, URL?, Data?, Int) in
+                defer {
+                    recorder = nil
+                    recordingURL = nil
+                    sourcePCM = nil
+                }
+                return (recorder, recordingURL, sourcePCM, sourceRate)
+            }
+            let (recorder, url, source, rate) = taken
+            if let recorder, recorder.isRunning {
+                // SIGINT is arecord's clean stop; the raw file holds everything up to it.
+                recorder.interrupt()
+                Self.wait(recorder, timeout: 2)
+            }
+            if let source {
+                runPass(source, rate: rate, final: true)
                 return
             }
-            finishFromPCM(pcm, rate: 16000)
+            if let url {
+                let pcm = LinuxPrivateFiles.readBounded(url, limit: Self.maxRecordingBytes) ?? Data()
+                try? FileManager.default.removeItem(at: url)
+                // A recording with nothing in it is a microphone that never opened — a machine with no
+                // sound device, as this VM is: said as such.
+                guard pcm.count >= 2 else {
+                    finish(.failed(tr("麦克风打不开", "The microphone could not be opened")))
+                    return
+                }
+                runPass(pcm, rate: 16000, final: true)
+                return
+            }
+            // Nothing was ever registered: the start stood down on this stop
+            // (a quick tap, a stop mid-spawn), or its failure was already
+            // delivered. Either way the end is delivered here, once.
+            finish(.failed(tr("麦克风打不开", "The microphone could not be opened")))
         }
-        // No recorder, no file, no source: the no-arecord failure, already delivered in `start`.
     }
 
     public func cancel() {
@@ -215,12 +240,36 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
             defer {
                 self.recorder = nil
                 self.recognizer = nil
+                self.recordingURL = nil
             }
             return (recorder, recognizer, recordingURL)
         }
-        if let recognizer, recognizer.isRunning { recognizer.terminate() }
-        if let recorder, recorder.isRunning { recorder.terminate() }
-        if let url { try? FileManager.default.removeItem(at: url) }
+        // Ending the processes waits, so it happens off the caller's thread too; the cancelled
+        // flag above is what stops any delivery in the meantime.
+        DispatchQueue.global(qos: .utility).async {
+            if let recognizer, recognizer.isRunning {
+                recognizer.terminate()
+                Self.wait(recognizer, timeout: 2)
+            }
+            if let recorder, recorder.isRunning {
+                recorder.terminate()
+                Self.wait(recorder, timeout: 2)
+            }
+            if let url { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// Waits for a process, killing it at the timeout: a hung recorder or recognizer must not
+    /// hold the work queue (or the dictation) forever. Never called on the engine's thread.
+    private static func wait(_ process: Process, timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+        process.waitUntilExit()
     }
 
     // MARK: Partials
@@ -230,10 +279,19 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
     private func bumpGeneration() -> Int { lock.withLock { generation += 1; return generation } }
 
     private func scheduleMicrophonePartials(generation: Int) {
-        workQueue.asyncAfter(deadline: .now() + Self.partialInterval) { [weak self] in
-            guard let self, currentGeneration() == generation else { return }
+        // Re-recognizing the whole recording each pass costs O(n²) over a dictation, so
+        // the interval grows with the recording (a quarter of its length, at most 15 s):
+        // partials stay live early, when they change most, and cheap later. The final
+        // pass always hears everything.
+        let recordedSeconds = Double(lock.withLock { lastPartialBytes }) / 32_000
+        let interval = min(max(Self.partialInterval, recordedSeconds / 4), 15)
+        workQueue.asyncAfter(deadline: .now() + interval) { [weak self] in
+            guard let self, currentGeneration() == generation,
+                  !lock.withLock({ stopped || cancelled || delivered }) else { return }
             partialPass()
-            scheduleMicrophonePartials(generation: generation)
+            if currentGeneration() == generation, !lock.withLock({ stopped }) {
+                scheduleMicrophonePartials(generation: generation)
+            }
         }
     }
 
@@ -242,6 +300,7 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         for (delay, fraction) in [(0.5, 0.4), (1.2, 0.7)] {
             workQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, currentGeneration() == generation,
+                      !lock.withLock({ stopped }),
                       let pcm = lock.withLock({ sourcePCM }) else { return }
                 runPass(LinuxWAV.prefix(of: pcm, fraction: fraction), rate: sourceRate, final: false)
             }
@@ -250,15 +309,30 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
 
     /// One partial pass over the recording so far (the microphone's file, read while it grows).
     private func partialPass() {
+        guard !lock.withLock({ stopped || cancelled || delivered }) else { return }
         let alreadyRunning: Bool = lock.withLock {
             defer { if !passInFlight { passInFlight = true } }
             return passInFlight
         }
-        guard !alreadyRunning, let url = lock.withLock({ recordingURL }),
-              let pcm = try? Data(contentsOf: url), pcm.count >= Self.minimumPartialBytes else {
+        guard !alreadyRunning, let url = lock.withLock({ recordingURL }) else {
             if !alreadyRunning { lock.withLock { passInFlight = false } }
             return
         }
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
+            .intValue ?? 0
+        if size >= Self.maxRecordingBytes {
+            lock.withLock { passInFlight = false }
+            stop()  // the cap: into the final pass with what was heard
+            return
+        }
+        guard size >= Self.minimumPartialBytes,
+              size != lock.withLock({ lastPartialBytes }),
+              let pcm = LinuxPrivateFiles.readBounded(url, limit: Self.maxRecordingBytes),
+              pcm.count >= Self.minimumPartialBytes else {
+            lock.withLock { passInFlight = false }
+            return
+        }
+        lock.withLock { lastPartialBytes = pcm.count }
         runPass(pcm, rate: 16000, final: false)
         lock.withLock { passInFlight = false }
     }
@@ -269,21 +343,22 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         ["/usr/bin/arecord", "/bin/arecord"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    private func finishFromPCM(_ pcm: Data, rate: Int) {
-        workQueue.async { [weak self] in
-            self?.runPass(pcm, rate: rate, final: true)
-        }
-    }
-
     /// One recognition (on the work queue): wraps the PCM, runs whisper.cpp over it, and delivers —
     /// a volatile `.text` for a partial pass (only when the words changed), the end for the final.
     private func runPass(_ pcm: Data, rate: Int, final: Bool) {
         guard !lock.withLock({ cancelled || delivered }) else { return }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aioime-voice-pass-\(id)-\(ProcessInfo.processInfo.processIdentifier).wav")
-        try? LinuxWAV.wrap(pcm: pcm, sampleRate: rate).write(to: url)
+        // A fresh exclusively created 0600 file per pass, and a write that fails is the pass's
+        // failure — never a transcription of whatever an earlier pass left at a reused path.
+        let url: URL
+        do {
+            url = try LinuxPrivateFiles.writePrivateTempFile(
+                LinuxWAV.wrap(pcm: pcm, sampleRate: rate), prefix: "aioime-voice-pass", suffix: ".wav")
+        } catch {
+            if final { finish(.failed(tr("录音写不下来：", "The recording could not be written: ") + error.localizedDescription)) }
+            return
+        }
         defer { try? FileManager.default.removeItem(at: url) }
-        switch transcribe(url) {
+        switch transcribe(url, audioSeconds: Double(pcm.count) / Double(max(rate, 1) * 2)) {
         case let .heard(text):
             if final {
                 finish(.heard(text))
@@ -292,17 +367,23 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
                     defer { lastPartial = text }
                     return text != lastPartial
                 }
-                if changed, !lock.withLock({ cancelled || delivered }) { deliver(.text(text, id: id)) }
+                if changed, !lock.withLock({ cancelled || delivered || stopped }) {
+                    deliver(.text(text, id: id))
+                }
             }
         case let .failed(message):
             if final { finish(.failed(message)) }  // a failed partial is silent; the final pass says it
         }
     }
 
-    /// whisper.cpp over one WAV, waited out: its transcript, or why it could not be heard.
-    private func transcribe(_ url: URL) -> Outcome {
+    /// whisper.cpp over one WAV, waited out with a timeout scaled to the audio (a
+    /// recognizer that hangs must not hold the dictation — or the work queue — forever):
+    /// its transcript, or why it could not be heard. A cancel that lands while it runs
+    /// ends it (`cancel` terminates the process this registers, and the registration
+    /// itself checks the flag, so the race has no window).
+    private func transcribe(_ url: URL, audioSeconds: Double) -> Outcome {
         guard let binary = LinuxSpeechRecognizer.binaryPath, let model = LinuxSpeechRecognizer.modelPath else {
-            return .failed("The speech recognizer is not installed")
+            return .failed(tr("语音识别还没装", "The speech recognizer is not installed"))
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
@@ -313,7 +394,7 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         var arguments = ["-m", model, "-f", url.path, "-l", LinuxSpeechRecognizer.languageCode(for: language),
                          "-nt", "-np"]
         if language == .chinese {
-            let characters = (try? Config.load())?.typedChinese ?? .simplified
+            let characters = LinuxConfigCache.shared.load().typedChinese
             arguments += ["--prompt", characters == .simplified ? "简体中文" : "繁體中文"]
         }
         process.arguments = arguments
@@ -323,13 +404,63 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         do {
             try process.run()
         } catch {
-            return .failed("The speech recognizer could not start: \(error.localizedDescription)")
+            return .failed(tr("语音识别启动不了：", "The speech recognizer could not start: ")
+                           + error.localizedDescription)
         }
-        lock.withLock { recognizer = process }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let cancelledAlready: Bool = lock.withLock {
+            recognizer = process
+            return cancelled
+        }
+        if cancelledAlready {
+            process.terminate()
+            Self.wait(process, timeout: 2)
+            lock.withLock { if recognizer === process { recognizer = nil } }
+            return .failed(tr("已取消", "Cancelled"))
+        }
+        // The output is gathered beside the wait: reading it to the end on this thread
+        // would block past any timeout if the recognizer hung with the pipe open.
+        // Bounded gathering: a transcript is at most a few hundred kilobytes;
+        // past the cap the output is drained and discarded (the pipe must not
+        // block the recognizer) and the pass fails, rather than a runaway
+        // recognizer filling memory with its stdout.
+        let gathered = LockedBox(Data())
+        let overflowed = LockedBox(false)
+        let reader = DispatchGroup()
+        reader.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let handle = pipe.fileHandleForReading
+            while true {
+                let chunk = handle.readData(ofLength: 64 * 1024)
+                if chunk.isEmpty { break }
+                gathered.withLock { data in
+                    if data.count + chunk.count <= Self.maxTranscriptBytes {
+                        data.append(chunk)
+                    } else {
+                        overflowed.withLock { $0 = true }
+                    }
+                }
+            }
+            reader.leave()
+        }
+        let timeout = min(max(30, audioSeconds * 2 + 30), 900)
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if process.isRunning {
+            process.terminate()
+            Self.wait(process, timeout: 2)
+            _ = reader.wait(timeout: .now() + 2)
+            lock.withLock { if recognizer === process { recognizer = nil } }
+            return .failed(tr("语音识别超时了", "Speech recognition timed out"))
+        }
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return .failed("Speech recognition failed") }
-        let raw = String(data: data, encoding: .utf8) ?? ""
+        _ = reader.wait(timeout: .now() + 5)
+        lock.withLock { if recognizer === process { recognizer = nil } }
+        guard process.terminationStatus == 0, !overflowed.withLock({ $0 }) else {
+            return .failed(tr("语音识别失败了", "Speech recognition failed"))
+        }
+        let raw = String(data: gathered.withLock { $0 }, encoding: .utf8) ?? ""
         let segments = raw.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         let text = segments.filter { !$0.isEmpty }
             .joined(separator: language == .chinese ? "" : " ")

@@ -1,6 +1,9 @@
 import AllInOneIMECore
 import AllInOneIMELinux
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// `allinoneime-config`: the Linux shell's settings entry point — the Mac's Settings writes the same
 /// `config.json` through the same core calls, and keeps keys where this does (the platform's secret store,
@@ -9,7 +12,10 @@ import Foundation
 ///
 ///   allinoneime-config show                 provider, model, base URL, key status, Magic Key, question backend
 ///   allinoneime-config dump                 the settings window's view, as JSON (dump.swift)
-///   allinoneime-config provider <name>      openai | anthropic | gemini | bedrock | hosted | apple
+///   allinoneime-config provider <name>      openai | anthropic | gemini | bedrock
+///                                           (hosted/apple exist in a shared config but can't be
+///                                           chosen on Linux — the window shows them the same way:
+///                                           kept as they are, marked unavailable on this platform)
 ///   allinoneime-config backend <name>       provider | claude | codex | antigravity | kiro — where
 ///                                           `@question` goes: the AI provider, or that CLI's own session
 ///                                           (the Mac's Settings → AI choice, `Config.ai`)
@@ -39,91 +45,6 @@ Platform.current = .linux
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
-func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(Data("allinoneime-config: \(message)\n".utf8))
-    exit(1)
-}
-
-func load() -> Config {
-    do { return try Config.load() } catch { fail("the config can't be read: \(error.localizedDescription)") }
-}
-
-func change(_ body: (inout Config) throws -> Void) {
-    do { _ = try Config.change(body) } catch { fail("the config can't be written: \(error.localizedDescription)") }
-}
-
-/// The providers an API key is kept for (Bedrock reads `~/.aws`, the cloud its sign-in, Apple's model none).
-let keyedProviders: [Provider] = [.anthropic, .gemini, .openai]
-
-func keyStatus(_ provider: Provider, in config: Config) -> String {
-    guard keyedProviders.contains(provider) else { return "no key (not an API-key provider)" }
-    switch APIKeys.source(provider).sent(by: provider, in: config) {
-    case .keychain: return "set (kept in the secret store)"
-    case let .environment(name): return "set (from $\(name))"
-    case .none: return "not set"
-    }
-}
-
-func keyStatus(_ provider: Provider) -> String { keyStatus(provider, in: load()) }
-
-/// Sets one provider's model, whichever provider is current (the settings window edits them all from one
-/// page; the one-provider `model` below is the terminal's shorthand).
-func setModel(_ model: String, for provider: Provider) {
-    change { config in
-        switch provider {
-        case .bedrock: config.modelId = model
-        case .anthropic: config.anthropic.model = model
-        case .gemini: config.gemini.model = model
-        case .openai: config.openai.model = model
-        case .hosted, .apple: fail("the \(provider.rawValue) provider's model is not chosen here")
-        }
-    }
-}
-
-/// Sets one API-key provider's base URL, whichever provider is current.
-func setBaseURL(_ url: String, for provider: Provider) {
-    change { config in
-        switch provider {
-        case .anthropic: config.anthropic.baseURL = url
-        case .gemini: config.gemini.baseURL = url
-        case .openai: config.openai.baseURL = url
-        case .bedrock, .hosted, .apple: fail("the \(provider.rawValue) provider has no base URL to set")
-        }
-    }
-}
-
-/// Keeps, removes or reports one provider's API key, whichever provider is current.
-func keyCommand(_ action: String?, for provider: Provider) {
-    guard keyedProviders.contains(provider) else { fail("the \(provider.rawValue) provider keeps no API key") }
-    switch action {
-    case "set":
-        let data = FileHandle.standardInput.readDataToEndOfFile()
-        let key = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { fail("no key on standard input") }
-        do { try APIKeys.save(key, for: provider) } catch { fail("the key can't be kept: \(error.localizedDescription)") }
-        print("API key for \(provider.rawValue): kept in the secret store")
-    case "clear":
-        do { try APIKeys.remove(provider) } catch { fail("the key can't be removed: \(error.localizedDescription)") }
-        print("API key for \(provider.rawValue): removed")
-    case "status":
-        print("API key: \(keyStatus(provider))")
-    default:
-        fail("usage: key set | clear | status")
-    }
-}
-
-func show(_ config: Config) {
-    let provider = config.provider
-    let settings = config.settings(for: provider)
-    print("provider: \(provider.rawValue)")
-    print("model: \(settings.model ?? "—")")
-    if keyedProviders.contains(provider) { print("base URL: \(settings.baseURL ?? "—")") }
-    print("API key: \(keyStatus(provider))")
-    print("Magic Key: \(config.commandTrigger)")
-    print("questions: \(config.questionSessionAgent.map { "\($0.rawValue) (its CLI session)" } ?? "the provider")")
-    print("config: \(Config.defaultURL.path)")
-}
-
 guard let command = arguments.first else {
     show(load())
     exit(0)
@@ -131,12 +52,20 @@ guard let command = arguments.first else {
 
 switch command {
 case "show":
+    guard arguments.count == 1 else { fail("usage: show") }
     show(load())
 case "dump":
+    guard arguments.count == 1 else { fail("usage: dump") }
     print(dumpJSON(load()))
 case "provider":
     guard arguments.count == 2, let provider = Provider(rawValue: arguments[1]) else {
         fail("usage: provider <\(Provider.allCases.map(\.rawValue).joined(separator: " | "))>")
+    }
+    // The window's policy, the same here: hosted/apple in a shared config are kept and
+    // shown as unavailable on this platform, never chosen anew from Linux.
+    guard provider != .hosted, provider != .apple else {
+        fail("the \(provider.rawValue) provider is unavailable on this platform; "
+             + "a config that names it keeps it until another provider is chosen")
     }
     change { $0.provider = provider }
     print("provider: \(provider.rawValue)")
@@ -153,25 +82,21 @@ case "backend":
     }
     print("questions: \(name == "provider" ? "the provider" : "\(name) (its CLI session)")")
 case "model":
-    guard arguments.count == 2 else { fail("usage: model <id>") }
+    guard arguments.count == 2 else { fail("usage: model <id> (empty clears it)") }
     setModel(arguments[1], for: load().provider)
-    print("model: \(arguments[1])")
 case "base-url":
-    guard arguments.count == 2 else { fail("usage: base-url <url>") }
+    guard arguments.count == 2 else { fail("usage: base-url <url> (empty clears it)") }
     setBaseURL(arguments[1], for: load().provider)
-    print("base URL: \(arguments[1])")
 case "model-for":
     guard arguments.count == 3, let provider = Provider(rawValue: arguments[1]) else {
-        fail("usage: model-for <provider> <id>")
+        fail("usage: model-for <provider> <id> (empty clears it)")
     }
     setModel(arguments[2], for: provider)
-    print("model for \(provider.rawValue): \(arguments[2])")
 case "base-url-for":
     guard arguments.count == 3, let provider = Provider(rawValue: arguments[1]) else {
-        fail("usage: base-url-for <provider> <url>")
+        fail("usage: base-url-for <provider> <url> (empty clears it)")
     }
     setBaseURL(arguments[2], for: provider)
-    print("base URL for \(provider.rawValue): \(arguments[2])")
 case "trigger":
     guard arguments.count == 2 else { fail("usage: trigger <symbol>") }
     let symbol = arguments[1]
@@ -179,7 +104,8 @@ case "trigger":
     change { $0.commandTrigger = symbol }
     print("Magic Key: \(symbol)")
 case "key":
-    keyCommand(arguments.dropFirst().first, for: load().provider)
+    guard arguments.count == 2 else { fail("usage: key set | clear | status") }
+    keyCommand(arguments[1], for: load().provider)
 case "key-for":
     guard arguments.count == 3, let provider = Provider(rawValue: arguments[1]) else {
         fail("usage: key-for <provider> set | clear | status")
@@ -230,9 +156,10 @@ case "command-delete":
     guard arguments.count == 2 else { fail("usage: command-delete <name>") }
     commandDelete(arguments[1])
 case "refused-delete":
-    guard arguments.count == 2 else { fail("usage: refused-delete <place in the refused list>") }
+    guard arguments.count == 2 else { fail("usage: refused-delete <refused entry id, from dump>") }
     refusedDelete(arguments[1])
 case "week":
+    guard arguments.count == 1 else { fail("usage: week") }
     print(weekText())
 case "voice":
     guard arguments.count == 2 else { fail("usage: voice on | off") }
@@ -270,20 +197,27 @@ case "redaction":
 case "redaction-detector":
     guard arguments.count == 3 else { fail("usage: redaction-detector emails|phones|cards|keys|ips on|off") }
     let on = onOff(arguments[2], "usage: redaction-detector emails|phones|cards|keys|ips on|off")
+    guard ["emails", "phones", "cards", "keys", "ips"].contains(arguments[1]) else {
+        fail("usage: redaction-detector emails|phones|cards|keys|ips on|off")
+    }
     change { config in
         switch arguments[1] {
         case "emails": config.redaction.emails = on
         case "phones": config.redaction.phones = on
         case "cards": config.redaction.cards = on
         case "keys": config.redaction.keys = on
-        case "ips": config.redaction.ips = on
-        default: fail("usage: redaction-detector emails|phones|cards|keys|ips on|off")
+        default: config.redaction.ips = on
         }
     }
     print("redaction detector \(arguments[1]): \(on ? "on" : "off")")
 case "redaction-words":
-    guard arguments.count == 2 else { fail("usage: redaction-words <words, separated by commas or lines>") }
-    let words = RedactionSettings.words(from: arguments[1])
+    // The words are the sensitive values themselves: they arrive on stdin, never in argv where
+    // every local user could read them from /proc.
+    guard arguments.count == 1 || (arguments.count == 2 && arguments[1] == "-") else {
+        fail("usage: redaction-words - < words (comma- or line-separated, on stdin)")
+    }
+    let words = RedactionSettings.words(
+        from: String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
     change { $0.redaction.customWords = words }
     print("words to hide: \(words.count)")
 case "learn-english":
@@ -327,17 +261,24 @@ case "notes-destination":
     guard arguments.count == 2, let destination = NoteSettings.Destination(rawValue: arguments[1]) else {
         fail("usage: notes-destination <\(NoteSettings.Destination.allCases.map(\.rawValue).joined(separator: " | "))>")
     }
+    guard destination != .notes else {
+        fail("Apple Notes is unavailable on this platform; a config that names it keeps it "
+             + "until folder or notion is chosen")
+    }
     change { $0.notes.destination = destination }
     print("notes save to: \(destination.rawValue)")
 case "notes-folder":
-    guard arguments.count == 2 else { fail("usage: notes-folder <path>") }
+    guard arguments.count == 2, !arguments[1].trimmingCharacters(in: .whitespaces).isEmpty else {
+        fail("usage: notes-folder <path>")
+    }
     change { config in
         config.notes.folder = arguments[1]
         config.notes.destination = .folder
     }
     print("notes folder: \(arguments[1])")
 case "notion-token":
-    notionToken(arguments.dropFirst().first)
+    guard arguments.count == 2 else { fail("usage: notion-token set | clear | status") }
+    notionToken(arguments[1])
 case "extension-enabled":
     guard arguments.count == 3 else { fail("usage: extension-enabled <id> on|off") }
     extensionEnabled(arguments[1], onOff(arguments[2], "usage: extension-enabled <id> on|off"))
@@ -368,9 +309,10 @@ case "type-out":
     change { $0.typeOut = on }
     print("type out results: \(on ? "on" : "off")")
 case "type-out-rate":
-    guard arguments.count == 2, let rate = Double(arguments[1]), rate > 0 else {
-        fail("usage: type-out-rate <characters a second, above 0>")
+    guard arguments.count == 2, let rate = Double(arguments[1]) else {
+        fail("usage: type-out-rate <characters a second>")
     }
+    if let problem = LinuxConfigValidation.typeOutRateProblem(rate) { fail(problem) }
     change { $0.typeOutRate = rate }
     print("type-out rate: \(rate)")
 case "type-out-varies":
@@ -399,25 +341,34 @@ case "remind-fire":
     guard arguments.count == 2 else { fail("usage: remind-fire <reminder id>") }
     remindFire(arguments[1])
 case "reminder-daemon":
+    guard arguments.count == 1 else { fail("usage: reminder-daemon") }
     reminderDaemon()
 case "ui-language":
+    guard arguments.count <= 2 else { fail("usage: ui-language [zh | en | system]") }
     uiLanguageCommand(arguments.dropFirst().first)
 case "test-connection":
+    guard arguments.count == 1 else { fail("usage: test-connection") }
     testConnectionCommand()
 case "update-check":
+    guard arguments.count == 1 else { fail("usage: update-check") }
     updateCheckCommand()
 case "report-issue":
     reportIssueCommand(arguments.dropFirst().joined(separator: " "))
 case "pack":
     packCommand(Array(arguments.dropFirst()))
+case "scheme":
+    guard arguments.count <= 2 else { fail("usage: scheme [<scheme>]") }
+    schemeCommand(arguments.dropFirst().first)
 case "rime-sync":
+    guard arguments.count == 1 else { fail("usage: rime-sync") }
     rimeSync()
 case "userdict":
+    guard arguments.count == 1 else { fail("usage: userdict") }
     userdictList()
 case "userdict-add":
     userdictAdd(Array(arguments.dropFirst()))
 case "userdict-remove":
     userdictRemove(Array(arguments.dropFirst()))
 default:
-    fail("unknown command \"\(command)\" — show | dump | week | provider | backend | model | base-url | model-for | base-url-for | trigger | key | key-for | default-input | languages | clipboard-history | clipboard-history-limit | command-set | command-delete | refused-delete | voice | voice-limit | rewrite-styles | improve-translates | redaction | redaction-detector | redaction-words | learn-english | install-id | remember-questions | agent-kind | agent-command | claude-background | agent-page-context | notes-destination | notes-folder | notion-token | extension-enabled | extension-folder-add | extension-folder-remove | suggestions | suggestions-insert | type-out | type-out-rate | type-out-varies | type-out-mistakes | check-updates | notify-updates | app-profile | remind-fire | reminder-daemon | ui-language | test-connection | update-check | report-issue | pack | rime-sync | userdict | userdict-add | userdict-remove")
+    fail("unknown command \"\(command)\" — show | dump | week | provider | backend | model | base-url | model-for | base-url-for | trigger | key | key-for | default-input | languages | clipboard-history | clipboard-history-limit | command-set | command-delete | refused-delete | voice | voice-limit | rewrite-styles | improve-translates | redaction | redaction-detector | redaction-words | learn-english | install-id | remember-questions | agent-kind | agent-command | claude-background | agent-page-context | notes-destination | notes-folder | notion-token | extension-enabled | extension-folder-add | extension-folder-remove | suggestions | suggestions-insert | type-out | type-out-rate | type-out-varies | type-out-mistakes | check-updates | notify-updates | app-profile | remind-fire | reminder-daemon | ui-language | test-connection | update-check | report-issue | pack | scheme | rime-sync | userdict | userdict-add | userdict-remove")
 }

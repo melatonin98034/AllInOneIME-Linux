@@ -13,13 +13,19 @@ import Testing
     private func makeBridge() -> (bridge: SessionBridge, client: RecordingIBusClient) {
         let client = RecordingIBusClient()
         var services = SessionServices.linux(engine: StandInEngine())
-        let load = services.loadSettings
+        // A fixed config, and no shared removal state: the shell's services read the real config
+        // file and the shared writer's unwritten removals, and a parallel test that deletes a
+        // candidate (Round9's ⌃⌦, which writes the real file) would filter 你好 out of this
+        // suite's candidates mid-run — the parallel flake this isolation ends.
         services.loadSettings = {
-            var config = load()
+            var config = Config.fresh
             config.inputLanguages = [.chinese, .english]
             config.defaultInput = .chinese
             return config
         }
+        services.unwrittenRemovals = { [] }
+        services.removeCandidate = { _ in }
+        services.learnEnglishWord = { _ in }
         return (SessionBridge(client: client, services: services), client)
     }
 

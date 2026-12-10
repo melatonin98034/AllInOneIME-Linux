@@ -2,7 +2,11 @@
  * same): the IBus engine in this folder is a GObject subclass, a thing Swift cannot define, so it forwards key
  * events and focus changes to the Swift bridge behind these calls, and does what the bridge answers through the
  * callbacks it registers at `aioime_engine_create`. Strings are UTF-8; a string a callback is handed is valid only
- * for the call. All calls happen on the engine's main thread. */
+ * for the call. All calls happen on the engine's main thread. A NULL engine pointer is tolerated by every call
+ * (it does nothing; `aioime_engine_key` answers 0). Candidate indexes — the highlighted row handed to the
+ * candidates callback, and the index handed back by a click — are absolute indexes into the rows last shown
+ * (the same index space on both sides), not page-relative: the lookup table is built from those rows in order
+ * and its cursor is set to the highlighted index, so IBus's own paging of the table does not renumber them. */
 #ifndef AIOIME_BRIDGE_H
 #define AIOIME_BRIDGE_H
 
@@ -27,8 +31,11 @@ void aioime_shell_start(void);
 /* What main does as it ends (its bus disconnected): the question sessions' processes end with it. */
 void aioime_shell_stop(void);
 
-/* Makes an engine: the pointer to hand back to every other call here. `userdata` goes to every callback. */
-void *aioime_engine_create(void *userdata, AioimeCommitFn commit, AioimePreeditFn preedit,
+/* Makes an engine: the pointer to hand back to every other call here. `userdata` goes to every callback
+ * except `wake`, which gets `wake_userdata`: the wake may arrive from any thread at any moment, including
+ * after the engine is gone, so it is handed an opaque token the C side can look up by pointer value alone
+ * without dereferencing anything first. */
+void *aioime_engine_create(void *userdata, void *wake_userdata, AioimeCommitFn commit, AioimePreeditFn preedit,
                            AioimeCandidatesFn candidates, AioimeAuxiliaryFn auxiliary,
                            AioimeDeleteSurroundingFn delete_surrounding, AioimeWakeFn wake);
 /* Takes an engine down: its session ends, then it is let go. */
@@ -59,8 +66,10 @@ void aioime_engine_candidate_deleted(void *engine, int32_t index);
  * and `anchor` are its positions in `text`, in characters; `text` NULL: the client tells none now. */
 void aioime_engine_surrounding_text(void *engine, const char *text, int32_t cursor, int32_t anchor);
 
-/* What the field is for, as the client told it (`IBusEngine::set-content-type`): an IBusInputPurpose and
- * its IBusInputHints, as they came. */
+/* What the field is for, as the client actually set it (`IBusEngine::set-content-type` as it
+ * arrives, and told again at focus-in and reset where the client set one for this focus): an
+ * IBusInputPurpose and its IBusInputHints, as they came. Never called for a field whose client
+ * set no type — the engine's cached default purpose is not a telling. */
 void aioime_engine_content_type(void *engine, uint32_t purpose, uint32_t hints);
 
 /* The session's work's answers, handed in: called from the idle callback `wake` arranged. */

@@ -26,7 +26,8 @@ func pagesDump(_ config: Config) -> [String: Any] {
     return [
         "customCommands": config.customCommands.map(commandEntry),
         "refusedCommands": config.refusedCustomCommands.map {
-            ["name": $0.name ?? NSNull(), "reason": $0.reason.description] as [String: Any]
+            ["id": LinuxConfigValidation.refusedID($0), "name": $0.name ?? NSNull(),
+             "reason": $0.reason.description] as [String: Any]
         },
         "unreadCommandNames": config.unreadCustomCommandNames,
         "commandTypes": ["prompt", "run", "terminal", "link", "snippet", "suggestions"],
@@ -113,14 +114,7 @@ func pagesDump(_ config: Config) -> [String: Any] {
         // The Dictionary page's table: the entries of the one dictionary it edits, read from the
         // store's table (`LinuxUserDictionary`), and the names of any others the store holds (the
         // Mac's imports), which this window lists but doesn't edit.
-        "userdict": [
-            "entries": (try? LinuxUserDictionary.entries())?.map {
-                ["text": $0.text, "code": $0.code, "weight": $0.weight]
-            } ?? [],
-            "others": (try? LinuxUserDictionary.dictionaries())?
-                .filter { $0.name != LinuxUserDictionary.dictionaryName }
-                .map { ["name": $0.name, "count": $0.entryCount] } ?? [],
-        ],
+        "userdict": userdictJSON(),
         "about": [
             "name": "AllInOneIME",
             "version": SettingsSupport.version,
@@ -129,4 +123,21 @@ func pagesDump(_ config: Config) -> [String: Any] {
             "pluginsPath": PluginStore.directory.path,
         ],
     ]
+}
+
+/// The Dictionary page's entries, or the reason they can't be read: an unreadable dictionary
+/// shown as an empty one invites the page to replace it, so the error is said, not swallowed.
+private func userdictJSON() -> [String: Any] {
+    do {
+        return [
+            "entries": try LinuxUserDictionary.entries().map {
+                ["text": $0.text, "code": $0.code, "weight": $0.weight]
+            },
+            "others": (try? LinuxUserDictionary.dictionaries())?
+                .filter { $0.name != LinuxUserDictionary.dictionaryName }
+                .map { ["name": $0.name, "count": $0.entryCount] } ?? [],
+        ]
+    } catch {
+        return ["entries": [], "others": [], "error": error.localizedDescription]
+    }
 }

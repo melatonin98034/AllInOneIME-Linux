@@ -16,13 +16,21 @@ public final class SessionBridge: @unchecked Sendable {
     /// Called (from any thread) when the session's work has queued an answer: the C side turns it into an idle
     /// callback that calls `pump`. A headless caller pumps by hand.
     public var onWake: (@Sendable () -> Void)? {
-        get { wakeBox.withLock { $0 } }
-        set { wakeBox.withLock { $0 = newValue } }
+        get { gate.wake }
+        set { gate.wake = newValue }
     }
-    /// `onWake` behind a box, so the session's `deliver` (set in `init`, before a caller can set `onWake`)
-    /// can already reach it: an answer queued by the session's work wakes the engine's loop at once — without
-    /// the wake it would sit in the inbox until the next key, and a conversion's results would never show.
-    private let wakeBox = LockedBox<(@Sendable () -> Void)?>(nil)
+    /// The bridge is taken down (`close`): the session's work may still answer, and its answers are
+    /// dropped where they arrive — nothing is queued, nothing wakes the engine's loop, and no entry
+    /// point hands the session another event.
+    var isClosed: Bool { gate.isClosed }
+    /// Closed, the wake, and the queueing of an answer, as one atomic decision
+    /// (`WakeGate`): an earlier shape checked closed, queued, then read the wake
+    /// as three steps, so an answer racing `close` could queue into a dead
+    /// bridge and call a wake closure the engine had already destroyed. The gate
+    /// makes check-queue-wake one claim, and `close` waits out any wake already
+    /// claimed before it returns — the wake closure is never called after the
+    /// bridge (and the engine behind it) is taken down.
+    private let gate = WakeGate()
 
     /// How a clipboard read is answered: the desktop's clipboard, read on a background queue
     /// (`LinuxClipboard.readContentAsync` — an image where the clipboard holds one, else its text).
@@ -39,10 +47,40 @@ public final class SessionBridge: @unchecked Sendable {
     /// no longer says what the field holds until the client tells it anew.
     private var surrounding: SurroundingText?
     private var passwordField: Bool?
-    private var inbox: [SessionEvent] = []
+    /// What the client told of the next field before it took the focus — the GTK order: the content
+    /// type (and sometimes the surrounding text) is set, then the field is focused. Held apart from
+    /// the focused field's own telling, so `focusIn` can drop everything the last field said and
+    /// still take up what this field already told; consumed by that focus, and dropped by a
+    /// focus-out that comes instead.
+    private var pendingSurrounding: SurroundingText?
+    private var pendingPasswordField: Bool?
+    /// Which focus generation the pending telling arrived in, and when: a telling
+    /// is consumed only by the focus that immediately follows it, in the same
+    /// generation, and only while it is fresh. One that arrives and no focus
+    /// follows (a field that never took it, a telling gone stale) expires
+    /// instead of branding whatever field is focused minutes later; `focusOut`
+    /// and `reset` clear it outright (`clearFieldState`).
+    /// Each telling keeps its own generation and time (batch 7 S1): shared,
+    /// one field's ordinary content-type telling could be refreshed by the
+    /// next field's surrounding telling and then consumed at that field's
+    /// focus as if it were its own.
+    private var pendingSurroundingGeneration = -1
+    private var pendingSurroundingAt: Date?
+    private var pendingPasswordGeneration = -1
+    private var pendingPasswordAt: Date?
+    static let pendingLifetime: TimeInterval = 5
+    /// The clock the pending telling's freshness is read by (a test moves it).
+    var pendingNow: @Sendable () -> Date = { Date() }
+    /// The field holds the focus now: a telling that arrives is this field's own, not the next one's.
+    private var focused = false
+    /// Which focus the bridge is in, counted up at every focus change: work queued for one field
+    /// (an after-key commit) is dropped where the field has changed under it.
+    private var focusGeneration = 0
     /// What goes in once the key being answered is done (`SessionOutput.commitAfterKey`), run by `flushAfterKey`,
     /// which the C side calls when its key callback returns, as the Mac's controller does its own after-key work.
-    private var afterKey: [() -> Void] = []
+    /// Each carries the focus it was queued in: a flush after the field changed commits nothing into
+    /// the new field.
+    private var afterKey: [(generation: Int, commit: () -> Void)] = []
     /// The timers the session started, by id: a newer one of a kind replaces the older (its firing then does
     /// nothing, as the core's timers promise).
     private var timers: [TimerID: DispatchWorkItem] = [:]
@@ -66,11 +104,19 @@ public final class SessionBridge: @unchecked Sendable {
     /// grey — and whether it waits on the auxiliary line while the panel's input holds the preedit, and
     /// whether the panel's input line is the preedit now.
     private var ghostText: String?
+    /// The ghost is showing as its own preedit (not on the auxiliary line, not displaced by the
+    /// panel's input line).
     private var ghostShown = false
-    private var ghostOnAuxiliary = false
-    /// The panel's key hints are on the auxiliary line (the panel's bottom line, as the Mac draws the
-    /// footer's keys there): displaced while a notice or the ghost holds that line.
-    private var hintsOnAuxiliary = false
+    /// Who holds the auxiliary line now — the one line under the field this shell has. Every
+    /// showing and clearing of it goes through this, so a notice displacing the ghost or the hints
+    /// (or the ghost displacing the hints) never leaves a flag claiming a line it no longer holds,
+    /// and clearing one owner's line never erases another's.
+    private enum AuxiliaryOwner { case none, hints, ghost, notice }
+    private var auxiliaryOwner = AuxiliaryOwner.none
+    /// The panel's key hints line as last offered (the panel's bottom line, as the Mac draws the
+    /// footer's keys there), whether or not it holds the auxiliary line now: displaced by the
+    /// ghost, it comes back when the ghost leaves the line.
+    private var hintsLine: String?
     private var panelPreeditShown = false
     /// The panel's highlighted row, while it shows rows: what ⌃⌦ deletes (the session's delete, as a
     /// right-click on the row sends it), remembered here because the key itself can't reach the
@@ -78,7 +124,12 @@ public final class SessionBridge: @unchecked Sendable {
     private var panelHighlighted: Int?
     /// A result being typed out: its whole text, what of it is in the field so far, and its generation
     /// (a newer run, or an interruption, makes the older one's queued steps do nothing).
-    private var typeOut: (text: String, typed: String, generation: Int)?
+    /// `canDelete`: the client told surrounding text when the run started, so a slip's delete
+    /// (`deleteSurroundingText`) will be honoured. Where it told none (an XIM client, one without
+    /// the capability) the delete would be silently ignored — the wrong character would stay and
+    /// the rest land after it — so such a run is planned without slips and settled without
+    /// deleting: slower-looking, never corrupting.
+    private var typeOut: (text: String, typed: String, generation: Int, canDelete: Bool)?
     private var typeOutGeneration = 0
     private var typeOutWork: DispatchWorkItem?
 
@@ -86,13 +137,13 @@ public final class SessionBridge: @unchecked Sendable {
         self.client = client
         loadSettings = services.loadSettings
         clipboardHistory = services.clipboardHistory
-        // A field made is the shell awake: the daily update check runs when one is due (its own
-        // schedule decides; not due costs two reads).
+        // A field made is the shell awake: the daily update check is asked for (its own queue
+        // decides whether one is due; asking costs this thread a lock and a dispatch at most).
         LinuxUpdateCheck.runIfDue()
         // The session's work answers through `deliver`: queued here, never handed in on the work's thread —
         // and the engine's loop is woken, so `pump` hands the answer in without waiting for another key.
         let queue = LockedBox<[SessionEvent]>([])
-        let wake = wakeBox
+        let gate = gate
         // The composer's modifier roles are the shell's to set (the wire sets `.windows` for Windows;
         // the Mac's shell leaves the default, which is the Mac's): this shell's are `ModifierRoles.linux`,
         // and without this the session acts on the Mac's — its voice key fn, which no Linux keyboard
@@ -100,8 +151,12 @@ public final class SessionBridge: @unchecked Sendable {
         let composer = Composer()
         composer.modifierRoles = .linux
         session = InputSession(composer: composer, services: services, deliver: { event in
-            queue.withLock { $0.append(event) }
-            wake.withLock { $0 }?()
+            // An answer that lands after the bridge closed is dropped where it arrives: queued, it
+            // would wake a taken-down engine and be handed to a session whose field is gone. The
+            // check, the queueing and the wake are one claim on the gate, so an answer racing
+            // `close` is either wholly before it (queued, woken, then cleared by the close) or
+            // wholly after it (dropped, no wake called).
+            gate.deliver { queue.withLock { $0.append(event) } }
         })
         // `deliver`'s queue is this bridge's inbox: `pump` drains the same box. (Kept as one box so an answer queued
         // before `onWake` is set is still handed in.)
@@ -116,6 +171,45 @@ public final class SessionBridge: @unchecked Sendable {
 
     private let inboxBox: LockedBox<[SessionEvent]>
 
+    /// An answer for the session, queued from wherever it was made (a clipboard read, a dictation, a
+    /// timer), and the engine's loop woken for it — dropped whole where the bridge has closed, as
+    /// `deliver` drops the session's own work's answers.
+    private func enqueue(_ event: SessionEvent) {
+        gate.deliver { inboxBox.withLock { $0.append(event) } }
+    }
+
+    /// Everything the field told and everything queued for it, dropped: the surrounding text and the
+    /// content type (the next field tells its own; what this one said must not be read as the next
+    /// one's — a password field's text under an ordinary field's name, or the other way), the
+    /// after-key commits, the queued answers and actions, and the ghost and panel state. Called at
+    /// every focus change, reset and close, under the lock.
+    private func clearFieldState() {
+        surrounding = nil
+        passwordField = nil
+        pendingSurrounding = nil
+        pendingPasswordField = nil
+        pendingSurroundingGeneration = -1
+        pendingSurroundingAt = nil
+        pendingPasswordGeneration = -1
+        pendingPasswordAt = nil
+        afterKey = []
+        inboxBox.withLock { $0 = [] }
+        actionsBox.withLock { $0 = [] }
+        ghostText = nil
+        hintsLine = nil
+        if auxiliaryOwner != .none { client.updateAuxiliary("", visible: false) }
+        auxiliaryOwner = .none
+        if ghostShown { client.updateGhost("", visible: false) }
+        ghostShown = false
+        panelPreeditShown = false
+        panelHighlighted = nil
+    }
+
+    private func cancelTimers() {
+        for item in timers.values { item.cancel() }
+        timers = [:]
+    }
+
     // MARK: Events from IBus
 
     /// The field's text around the caret, as the client told it anew (`IBusEngine::set-surrounding-text`,
@@ -123,21 +217,46 @@ public final class SessionBridge: @unchecked Sendable {
     public func surroundingTextChanged(_ surrounding: SurroundingText?) {
         lock.lock()
         defer { lock.unlock() }
-        self.surrounding = surrounding
+        guard !isClosed else { return }
+        if focused {
+            self.surrounding = surrounding
+        } else {
+            pendingSurrounding = surrounding
+            pendingSurroundingGeneration = focusGeneration
+            pendingSurroundingAt = pendingNow()
+        }
     }
 
-    /// What the field is for, as the C side tells it: at every focus it reads the engine's own copy of the
-    /// content type (`ibus_engine_get_content_type` — the client sets the type before it focuses the
-    /// field, and the daemon keeps the copy current), and `IBusEngine::set-content-type` forwards a type
-    /// that changes while the field holds the focus. A password or a PIN purpose is a password field; any
-    /// other purpose is none. A field the engine has no copy for at all (a client that never speaks to
-    /// IBus) stays untold, and it is read as one the shell couldn't tell (the core's own rule: no command
-    /// reads it).
-    public func contentTypeChanged(purpose: UInt32) {
+    /// What the field is for, as the C side tells it: only where the client actually set a content
+    /// type — `IBusEngine::set-content-type` as it arrives (the GTK client sets the type before it
+    /// focuses the field, so the telling is held for the focus that follows), and at a focus or reset
+    /// the C side tells again the type the client set for this focus, where it set one. A field whose
+    /// client never set a type is never told here at all: it stays untold, and is read as one the
+    /// shell couldn't tell (the core's own rule: no command reads it) — the engine's cached default
+    /// purpose 0 is not a telling, and is not forwarded as one. A password or a PIN purpose is a
+    /// password field; any other purpose the client set is none.
+    public func contentTypeChanged(purpose: UInt32, hints: UInt32 = 0) {
         lock.lock()
         defer { lock.unlock() }
-        // IBusInputPurpose: PASSWORD 8, PIN 9 (ibustypes.h); every other purpose is a field of another kind.
-        passwordField = purpose == 8 || purpose == 9
+        guard !isClosed else { return }
+        let password = Self.isPasswordField(purpose: purpose, hints: hints)
+        if focused {
+            passwordField = password
+        } else {
+            pendingPasswordField = password
+            pendingPasswordGeneration = focusGeneration
+            pendingPasswordAt = pendingNow()
+        }
+    }
+
+    /// Whether a content type says a private field: a PASSWORD or PIN purpose
+    /// (IBusInputPurpose 8/9), or the PRIVATE hint (`IBUS_INPUT_HINT_PRIVATE`,
+    /// 1<<11 — "the input method should not update personalized data"), which a
+    /// client can set on a field whose purpose is ordinary. Either way the
+    /// field's text is not read and nothing is learned from it: the safe side,
+    /// as an untold field is treated.
+    static func isPasswordField(purpose: UInt32, hints: UInt32) -> Bool {
+        purpose == 8 || purpose == 9 || hints & (1 << 11) != 0
     }
 
     /// The field took the focus, in the app the C side named from its window (`app`; nil: not learned —
@@ -149,44 +268,83 @@ public final class SessionBridge: @unchecked Sendable {
     public func focusIn(app: String? = nil) {
         lock.lock()
         defer { lock.unlock() }
-        LinuxRimeFollow.follow()
+        guard !isClosed else { return }
+        // The last field's telling and queued work go first; what this field already told before
+        // the focus (the GTK order) is taken up, and a field that told nothing starts unknown —
+        // never as whatever the field before it was.
+        // Only this generation's fresh telling is this field's: a stale one
+        // (no focus followed it) is dropped, not consumed by this field.
+        func fresh(generation: Int, at: Date?) -> Bool {
+            generation == focusGeneration
+                && at.map { pendingNow().timeIntervalSince($0) <= Self.pendingLifetime } == true
+        }
+        let toldSurrounding = fresh(generation: pendingSurroundingGeneration,
+                                    at: pendingSurroundingAt) ? pendingSurrounding : nil
+        let toldPasswordField = fresh(generation: pendingPasswordGeneration,
+                                      at: pendingPasswordAt) ? pendingPasswordField : nil
+        focusGeneration += 1
+        clearFieldState()
+        surrounding = toldSurrounding
+        passwordField = toldPasswordField
+        focused = true
+        // Off the engine's thread: following the settings reads the config and the dictionary
+        // folder and may write patches — no focus (and no key after it) waits for that. The
+        // redeploy it queues drops sessions by generation, so typing meanwhile is safe.
+        LinuxRimeFollow.followAsync()
         apply(session.handle(.focus(FieldInfo(app: app, secure: passwordField == true))).outputs)
         apply(session.tellBuiltinRenames())
     }
 
     /// The field lost the focus: what the session leaves running is ended — a dictation is cancelled
     /// (the Mac cancels its recording as its field deactivates), the ghost goes, and a type-out's rest
-    /// has nowhere to go.
+    /// has nowhere to go. Everything the field told and everything queued for it is dropped, so
+    /// nothing of it is read or committed in the field that takes the focus next.
     public func focusOut() {
         lock.lock()
         defer { lock.unlock() }
+        guard !isClosed else { return }
+        focused = false
+        focusGeneration += 1
         apply(session.handle(.blur).outputs)
         cancelDictations()
-        ghostText = nil
-        renderGhost()
+        cancelTimers()
         dropTypeOut()
+        clearFieldState()
     }
 
-    /// The engine is being taken down: the field's session ends.
+    /// The engine is being taken down: the field's session ends. Closed first, so an answer the
+    /// session's work delivers from here on is dropped where it arrives and nothing wakes the
+    /// engine again; idempotent, as a dispose may follow a disconnect's teardown.
     public func close() {
+        // The gate first, and without the bridge's lock: closing waits out any
+        // wake already claimed, and a wake may pump (the tests' does), which
+        // needs that lock — holding it here would deadlock against the very
+        // wake being waited for. Once the gate is closed no answer queues and
+        // no wake is called again, whatever thread it arrives on.
+        guard gate.closeAndWait() else { return }
         lock.lock()
         defer { lock.unlock() }
+        focused = false
+        focusGeneration += 1
         apply(session.handle(.close).outputs)
-        for item in timers.values { item.cancel() }
-        timers = [:]
+        cancelTimers()
         cancelDictations()
         dropTypeOut()
+        clearFieldState()
     }
 
     /// IBus's reset: the composition is dropped, as the session's `cancel` drops it. The field keeps the
-    /// focus, so a type-out is settled (its rest in at once), not dropped.
+    /// focus, so a type-out is settled (its rest in at once), not dropped. What the field told is
+    /// dropped with the composition — the client tells its text anew before the next key, and the C
+    /// side tells again the content type the client set for this focus, where it set one — so a
+    /// telling from before the reset is never read as the field's now.
     public func reset() {
         lock.lock()
         defer { lock.unlock() }
+        guard !isClosed else { return }
         apply(session.handle(.cancel).outputs)
         interruptTypeOut()
-        ghostText = nil
-        renderGhost()
+        clearFieldState()
     }
 
     /// A key went down (or up) in the field: whether the session took it (false: IBus lets the application have it).
@@ -196,6 +354,7 @@ public final class SessionBridge: @unchecked Sendable {
     public func key(keyval: UInt32, keycode: UInt32, state: UInt32, characters: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard !isClosed else { return false }
         let modifiers = IBusKeyMapping.modifiers(of: state)
         if let modifier = IBusKeyMapping.modifierKey(of: keyval) {
             // The voice key's own state, which the session asks for when its hold timer fires
@@ -204,16 +363,20 @@ public final class SessionBridge: @unchecked Sendable {
             let change = ModifierChange(key: modifier, modifiers: modifiers,
                                         timestamp: ProcessInfo.processInfo.systemUptime)
             // A modifier's change is answered like any event (the Mac's controller applies its own):
-            // the voice key's arming and stopping, a tap of Shift's switch, all ride on it.
-            apply(session.handle(.modifiers(change, FieldContext())).outputs)
+            // the voice key's arming and stopping, a tap of Shift's switch, all ride on it. What the
+            // field says goes with it, read as a key's is (`fieldWants(forModifiers:)`): an empty
+            // context would leave the action key's tap reading a field it was never told of.
+            let context = LinuxFieldReading.context(forModifiers: change, surrounding: surrounding,
+                                                    passwordField: passwordField) {
+                session.fieldWants(forModifiers: change, given: $0)
+            }
+            apply(session.handle(.modifiers(change, context)).outputs)
             return false
         }
-        if keyval == 0xFFE5 {  // Caps_Lock: a modifier change too, not a key the session takes.
-            let change = ModifierChange(key: .capsLock, modifiers: modifiers,
-                                        timestamp: ProcessInfo.processInfo.systemUptime)
-            apply(session.handle(.modifiers(change, FieldContext())).outputs)
-            return false
-        }
+        // A dead key or AltGr is the application's: the dead key starts the client's compose
+        // sequence, and AltGr levels the next key — neither is a character for the session to
+        // swallow, and neither is taken.
+        if IBusKeyMapping.isDeadKey(keyval) || IBusKeyMapping.isAltGr(keyval) { return false }
         guard !IBusKeyMapping.isRelease(state) else { return false }
         // A key of the user's settles a type-out first: its rest goes in at once, as the Mac's typist
         // stops inserting the rest, and the key is then the session's as it would have been.
@@ -245,6 +408,7 @@ public final class SessionBridge: @unchecked Sendable {
     public func candidateClicked(_ index: Int) {
         lock.lock()
         defer { lock.unlock() }
+        guard !isClosed else { return }
         interruptTypeOut()
         apply(session.handle(.pick(index)).outputs)
     }
@@ -255,35 +419,60 @@ public final class SessionBridge: @unchecked Sendable {
     public func candidateDeleted(_ index: Int) {
         lock.lock()
         defer { lock.unlock() }
+        guard !isClosed else { return }
         interruptTypeOut()
         apply(session.handle(.delete(index)).outputs)
     }
 
     /// What was to go in once the key being answered was done, done now (the C side calls this as its key callback
-    /// returns).
+    /// returns). Only this focus's: a commit queued for a field the user has left is dropped, never
+    /// put into the field that took its place.
     public func flushAfterKey() {
         lock.lock()
         defer { lock.unlock() }
-        let pending = afterKey
+        guard !isClosed else { afterKey = []; return }
+        let pending = afterKey.filter { $0.generation == focusGeneration }
         afterKey = []
-        pending.forEach { $0() }
+        pending.forEach { $0.commit() }
     }
 
     /// The session's work's answers, handed in: called on the engine's thread (the C side's idle callback, woken by
     /// `onWake`; a headless caller by hand). The shell's own queued work (a type-out's steps) is run
     /// here too, on the same thread and lock, as it comes due.
+    /// How many queued events and actions one `pump` hands in before waking the loop again.
+    static let pumpLimit = 64
+
     public func pump() {
         lock.lock()
         defer { lock.unlock() }
-        while true {
+        if isClosed {
+            // A wake that was already queued when the bridge closed: what it would hand in is dropped.
+            inboxBox.withLock { $0 = [] }
+            actionsBox.withLock { $0 = [] }
+            return
+        }
+        // A bounded number a pump, then the loop is woken again for the rest: a session whose
+        // work answers in a flood (or answers its own answers) must not hold the engine's main
+        // loop — and every key behind it — hostage in one idle callback.
+        var budget = Self.pumpLimit
+        while budget > 0 {
+            if isClosed {
+                inboxBox.withLock { $0 = [] }
+                actionsBox.withLock { $0 = [] }
+                return
+            }
             let events = inboxBox.withLock { events -> [SessionEvent] in
-                defer { events = [] }
-                return events
+                let taken = Array(events.prefix(budget))
+                events.removeFirst(taken.count)
+                return taken
             }
+            budget -= events.count
             let actions = actionsBox.withLock { actions -> [() -> Void] in
-                defer { actions = [] }
-                return actions
+                let taken = Array(actions.prefix(budget))
+                actions.removeFirst(taken.count)
+                return taken
             }
+            budget -= actions.count
             if events.isEmpty && actions.isEmpty { return }
             for event in events {
                 if case let .voice(update) = event { voiceDelivered(update) }
@@ -291,6 +480,9 @@ public final class SessionBridge: @unchecked Sendable {
             }
             for action in actions { action() }
         }
+        // More is queued than one pump may do: wake the loop for another idle turn.
+        let more = inboxBox.withLock { !$0.isEmpty } || actionsBox.withLock { !$0.isEmpty }
+        if more { gate.wakeOnly() }
     }
 
     /// A dictation's end, handed in: its session is let go (a later stop or cancel for its id finds
@@ -319,13 +511,18 @@ public final class SessionBridge: @unchecked Sendable {
     /// text. A text going in settles a type-out in flight first, as a key does.
     private func apply(_ outputs: [SessionOutput]) {
         var check: ReplacementCheck?
-        for output in outputs {
+        // A stack, not recursion: an output that asks the field a question (`readField` and its kin)
+        // is answered by handing the session an event, whose own outputs may ask again — answered
+        // by pushing them on the stack, in the order recursion would have done them, so a session
+        // that asks in a chain cannot grow the engine thread's stack with it.
+        var pending = Array(outputs.reversed())
+        while let output = pending.popLast() {
             switch output {
             case let .commit(text):
                 interruptTypeOut()
                 client.commitText(text)
             case let .commitAfterKey(text):
-                afterKey.append { [client] in client.commitText(text) }
+                afterKey.append((generation: focusGeneration, commit: { [client] in client.commitText(text) }))
             case let .checkNextReplace(next):
                 check = next
             case let .replace(text, range):
@@ -335,7 +532,7 @@ public final class SessionBridge: @unchecked Sendable {
                     // Mac reads it back): the replacement only where it still holds what the session expects
                     // there; where it reads back nothing (no surrounding text told), the plain insertion.
                     _ = check.apply(text, range: range,
-                                    read: { surrounding?.substring(atUTF16: $0) },
+                                    read: { passwordField == false ? surrounding?.substring(atUTF16: $0) : nil },
                                     replace: { replaceInField($0, at: $1) },
                                     insert: { client.commitText($0) })
                 } else {
@@ -349,40 +546,51 @@ public final class SessionBridge: @unchecked Sendable {
             case let .panel(model):
                 showPanel(model)
             case let .notice(text):
-                client.updateAuxiliary(text, visible: true)
+                showNotice(text)
             case let .noticeElsewhere(text, _, _):
-                client.updateAuxiliary(text, visible: true)
+                showNotice(text)
             case let .open(item):
-                _ = LinuxOpen.open(item)
+                if !LinuxOpen.open(item) {
+                    log("the picked item couldn't be opened")
+                    showNotice(tr("打不开这个项目", "That couldn't be opened"))
+                }
             case let .openAgent(id):
                 // A background task picked in `@tasks`: opened in a terminal, as the Mac opens it
                 // (the monitor's own attach/resume choice).
                 LinuxAgentMonitor.shared.open(id)
             case let .openSettings(place):
-                LinuxSettingsWindow.open(place)
+                if !LinuxSettingsWindow.open(place) {
+                    log("the settings window couldn't be started")
+                    showNotice(tr("设置窗口打不开", "The settings window couldn't be opened"))
+                }
             case let .copy(text):
-                _ = LinuxClipboard.set(text)
+                // Off the engine's thread, and a copy that didn't land is logged, not assumed.
+                LinuxClipboard.set(text) { [weak self] landed in
+                    if !landed { self?.log("a copy couldn't be put on the clipboard") }
+                }
             case let .readClipboard(id):
                 // The read waits for its tool, so it is answered from a background queue and handed in
                 // through the inbox, as the session's own work's answers are — never on the engine's thread.
                 clipboardReader { [weak self] content in
-                    guard let self else { return }
-                    inboxBox.withLock { $0.append(.clipboard(content, id: id)) }
-                    onWake?()
+                    self?.enqueue(.clipboard(content, id: id))
                 }
             case .keyboardLayout:
                 break  // IBus switches layouts itself; there is no per-field override to give it.
             case let .startTimer(id, seconds):
                 startTimer(id, after: seconds)
             case let .readField(id, focus):
-                send(.field(LinuxFieldReading.contextAfterPause(id: id, surrounding: surrounding,
-                                                                passwordField: passwordField),
-                            id: id, focus: focus))
+                pending.append(contentsOf: send(.field(
+                    LinuxFieldReading.contextAfterPause(id: id, surrounding: surrounding,
+                                                        passwordField: passwordField),
+                    id: id, focus: focus)).reversed())
             case let .readPasswordField(focus):
                 // The content type's word, where it has spoken; nil where it never has (the shell can't tell).
-                send(.passwordField(passwordField, focus: focus))
+                pending.append(contentsOf: send(.passwordField(passwordField, focus: focus)).reversed())
             case let .readSelection(id):
-                send(.selection(LinuxFieldReading.selection(surrounding), id: id))
+                // The selection, only in a field told to be no password field (`read`'s gate).
+                pending.append(contentsOf: send(.selection(
+                    passwordField == false ? LinuxFieldReading.selection(surrounding) : nil,
+                    id: id)).reversed())
             case .readConversation:
                 break  // a shell that can read none of a conversation answers nothing (the session's own note).
             case let .ghost(text):
@@ -396,10 +604,18 @@ public final class SessionBridge: @unchecked Sendable {
         }
     }
 
+    /// A notice on the auxiliary line: it displaces the ghost or the hints there (their flags
+    /// say so at once), and the next panel or ghost rendering takes the line back.
+    private func showNotice(_ text: String) {
+        client.updateAuxiliary(text, visible: true)
+        auxiliaryOwner = .notice
+    }
+
     /// The panel as IBus shows it: the input line as the preedit, the rows as the candidate table. Nothing marked in
     /// the field, as the product has it everywhere. The preedit is shared with the ghost: while the
     /// panel's input holds it, the ghost waits on the auxiliary line; when the input goes, the ghost
-    /// comes back to the preedit (`renderGhost`).
+    /// comes back to the preedit (`renderGhost`, called on every panel change so the ghost actually
+    /// moves, not only when the ghost itself changes).
     private func showPanel(_ model: PanelModel?) {
         guard let model else {
             client.updatePreedit("", cursor: 0, visible: false)
@@ -412,9 +628,11 @@ public final class SessionBridge: @unchecked Sendable {
         }
         if let input = model.input {
             let text = input.prompt + input.text
-            let cursor = input.prompt.count + (input.caret ?? input.text.count)
+            let cursor = Self.preeditCursor(prompt: input.prompt, text: input.text, caret: input.caret)
             client.updatePreedit(text, cursor: cursor, visible: true)
             panelPreeditShown = true
+            ghostShown = false  // the preedit is the panel's now; the ghost moves below
+            renderGhost()
         } else {
             client.updatePreedit("", cursor: 0, visible: false)
             panelPreeditShown = false
@@ -426,23 +644,32 @@ public final class SessionBridge: @unchecked Sendable {
         updateKeyHints(model)
     }
 
+    /// The preedit cursor IBus is handed: in Unicode scalars, as IBus counts them, where the
+    /// panel's caret counts Characters — a grapheme of several scalars (a combining mark, a
+    /// ZWJ sequence) must not leave the cursor inside it. A caret past the text is kept at its end.
+    static func preeditCursor(prompt: String, text: String, caret: Int?) -> Int {
+        let caret = min(max(0, caret ?? text.count), text.count)
+        return prompt.unicodeScalars.count + text.prefix(caret).unicodeScalars.count
+    }
+
     /// The panel's bottom line (`Config.keyHints`, the Mac's footer of keycaps): IBus has no footer to
     /// draw, so the line goes on the auxiliary text — the one line under the field this shell has —
-    /// while the panel shows, and comes down with it. A notice or the ghost on that line displaces it
-    /// (the ghost takes it back in `renderGhost`); with the setting off, nothing is shown.
+    /// while the panel shows, and comes down with it. The ghost on that line displaces it (it is
+    /// kept in `hintsLine` and comes back when the ghost leaves); a notice it displaces in turn.
+    /// With the setting off, nothing is shown.
     private func updateKeyHints(_ model: PanelModel?) {
-        let line = model.flatMap { model -> String? in
+        hintsLine = model.flatMap { model -> String? in
             guard loadSettings().keyHints, !model.footer.isEmpty else { return nil }
             return model.detail.map { "\(model.footer) · \($0)" } ?? model.footer
         }
-        if let line {
-            if !ghostOnAuxiliary {
-                client.updateAuxiliary(line, visible: true)
-                hintsOnAuxiliary = true
+        if let hintsLine {
+            if auxiliaryOwner != .ghost {
+                client.updateAuxiliary(hintsLine, visible: true)
+                auxiliaryOwner = .hints
             }
-        } else if hintsOnAuxiliary {
+        } else if auxiliaryOwner == .hints {
             client.updateAuxiliary("", visible: false)
-            hintsOnAuxiliary = false
+            auxiliaryOwner = .none
         }
     }
 
@@ -454,7 +681,10 @@ public final class SessionBridge: @unchecked Sendable {
     /// where the Mac is told and ends it unseen.
     private func renderGhost() {
         guard let ghostText else {
-            if ghostOnAuxiliary { client.updateAuxiliary("", visible: false); ghostOnAuxiliary = false }
+            if auxiliaryOwner == .ghost {
+                auxiliaryOwner = .none
+                restoreHints()
+            }
             if ghostShown {
                 ghostShown = false
                 if !panelPreeditShown { client.updateGhost("", visible: false) }
@@ -463,12 +693,26 @@ public final class SessionBridge: @unchecked Sendable {
         }
         if panelPreeditShown {
             client.updateAuxiliary(ghostText, visible: true)
-            ghostOnAuxiliary = true
-            hintsOnAuxiliary = false  // displaced; the next panel update offers the hints again
+            auxiliaryOwner = .ghost
+            ghostShown = false
         } else {
-            if ghostOnAuxiliary { client.updateAuxiliary("", visible: false); ghostOnAuxiliary = false }
+            if auxiliaryOwner == .ghost {
+                auxiliaryOwner = .none
+                restoreHints()
+            }
             client.updateGhost(ghostText, visible: true)
             ghostShown = true
+        }
+    }
+
+    /// The hints line back on the auxiliary line the ghost just left, where the panel still
+    /// offers one; else the line comes down.
+    private func restoreHints() {
+        if let hintsLine {
+            client.updateAuxiliary(hintsLine, visible: true)
+            auxiliaryOwner = .hints
+        } else {
+            client.updateAuxiliary("", visible: false)
         }
     }
 
@@ -483,9 +727,7 @@ public final class SessionBridge: @unchecked Sendable {
         case let .startVoice(id, language):
             dictations[id]?.cancel()
             let deliver: @Sendable (VoiceUpdate) -> Void = { [weak self] update in
-                guard let self else { return }
-                inboxBox.withLock { $0.append(.voice(update)) }
-                onWake?()
+                self?.enqueue(.voice(update))
             }
             let dictation = dictationFactory(id, language, deliver)
             dictations[id] = dictation
@@ -497,7 +739,9 @@ public final class SessionBridge: @unchecked Sendable {
             dictations[id] = nil
         case let .pasteImage(id):
             if let data = clipboardHistory.imageData(id) {
-                _ = LinuxClipboard.setImage(data)
+                LinuxClipboard.setImage(data) { [weak self] landed in
+                    if !landed { self?.log("a kept image couldn't be put on the clipboard") }
+                }
             } else {
                 log("a kept image to paste is gone (\(id))")
             }
@@ -518,10 +762,14 @@ public final class SessionBridge: @unchecked Sendable {
         interruptTypeOut()
         guard !text.isEmpty else { return }
         let settings = loadSettings()
+        // Slips need their delete honoured: only a client that told surrounding text can be
+        // asked (`typeOut.canDelete`). Without it the plan is the plain one — no wrong character
+        // is ever put in that nothing can take back.
+        let canDelete = surrounding != nil
         let steps = TypeOut.plan(for: text, rate: settings.typeOutRate, varies: settings.typeOutVaries,
-                                 mistakes: settings.typeOutMistakes).flatMap(\.steps)
+                                 mistakes: settings.typeOutMistakes && canDelete).flatMap(\.steps)
         typeOutGeneration += 1
-        typeOut = (text: text, typed: "", generation: typeOutGeneration)
+        typeOut = (text: text, typed: "", generation: typeOutGeneration, canDelete: canDelete)
         scheduleTypeOut(steps, at: 0, generation: typeOutGeneration)
     }
 
@@ -529,8 +777,9 @@ public final class SessionBridge: @unchecked Sendable {
         guard index < steps.count else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            actionsBox.withLock { $0.append { [weak self] in self?.typeOutStep(steps, at: index, generation: generation) } }
-            onWake?()
+            gate.deliver {
+                actionsBox.withLock { $0.append { [weak self] in self?.typeOutStep(steps, at: index, generation: generation) } }
+            }
         }
         typeOutWork = item
         DispatchQueue.global().asyncAfter(deadline: .now() + steps[index].delay, execute: item)
@@ -538,19 +787,26 @@ public final class SessionBridge: @unchecked Sendable {
 
     /// One step, on the engine's thread (through `pump`): a character in (a slip's wrong one too), a
     /// slip's delete, or its fix (the wrong one out, the right one in); then the next step is timed.
+    /// A delete takes out exactly the last character typed, counted in Unicode scalars as IBus
+    /// counts them (a grapheme may be several) — and only where this run may delete at all, and
+    /// only what it typed: never a character of the user's.
     private func typeOutStep(_ steps: [TypeOut.Step], at index: Int, generation: Int) {
         guard var current = typeOut, current.generation == generation else { return }
+        func deleteLastTyped() {
+            guard current.canDelete, let last = current.typed.last else { return }
+            let scalars = String(last).unicodeScalars.count
+            client.deleteSurroundingText(offset: -scalars, count: scalars)
+            current.typed.removeLast()
+        }
         switch steps[index].stroke {
         case let .type(character):
             client.commitText(character)
             current.typed += character
         case .delete:
-            client.deleteSurroundingText(offset: -1, count: 1)
-            if !current.typed.isEmpty { current.typed.removeLast() }
+            deleteLastTyped()
         case let .correct(character):
-            client.deleteSurroundingText(offset: -1, count: 1)
+            deleteLastTyped()
             client.commitText(character)
-            if !current.typed.isEmpty { current.typed.removeLast() }
             current.typed += character
         }
         if index + 1 < steps.count {
@@ -564,6 +820,9 @@ public final class SessionBridge: @unchecked Sendable {
 
     /// Settles a type-out in flight, if any: what a slip left wrong is taken back to the text, and the
     /// rest goes in at once — as the Mac's typist stops, inserting the rest. Nothing when none runs.
+    /// Where the run may not delete (no surrounding text told), it was planned without slips, so
+    /// what is typed is a prefix of the text and the rest simply follows it: nothing is deleted,
+    /// and nothing wrong is left behind either.
     private func interruptTypeOut() {
         guard let current = typeOut else { return }
         typeOut = nil
@@ -572,8 +831,10 @@ public final class SessionBridge: @unchecked Sendable {
         let typed = Array(current.typed), whole = Array(current.text)
         var common = 0
         while common < min(typed.count, whole.count), typed[common] == whole[common] { common += 1 }
-        if typed.count > common {
-            client.deleteSurroundingText(offset: -(typed.count - common), count: typed.count - common)
+        if current.canDelete, typed.count > common {
+            // Counted in Unicode scalars, as IBus counts the characters it takes out.
+            let scalars = typed[common...].reduce(0) { $0 + String($1).unicodeScalars.count }
+            client.deleteSurroundingText(offset: -scalars, count: scalars)
         }
         let rest = String(whole.dropFirst(common))
         if !rest.isEmpty { client.commitText(rest) }
@@ -595,7 +856,9 @@ public final class SessionBridge: @unchecked Sendable {
     /// at the caret. Where the client told no surrounding text, or the range isn't in what it told, the text
     /// goes in at the caret as a plain insertion — as this shell did before the reading was wired.
     private func replaceInField(_ text: String, at range: Range<Int>?) {
-        guard let surrounding else {
+        // A range is taken out only in a field told to be no password field: in any other the
+        // surrounding text is not read, and deleting by it could take out text nobody read.
+        guard passwordField == false, let surrounding else {
             client.commitText(text)
             return
         }
@@ -617,17 +880,18 @@ public final class SessionBridge: @unchecked Sendable {
         if !text.isEmpty { client.commitText(text) }
     }
 
-    /// Hands the session an answer it asked for, and does what it answers with.
-    private func send(_ event: SessionEvent) {
-        apply(session.handle(event).outputs)
+    /// Hands the session an answer it asked for, and gives back what it answers with, for `apply`'s
+    /// stack to do in order. Nothing where the bridge has closed: a question asked as it closes is
+    /// not answered into a session whose field is gone.
+    private func send(_ event: SessionEvent) -> [SessionOutput] {
+        guard !isClosed else { return [] }
+        return session.handle(event).outputs
     }
 
     private func startTimer(_ id: TimerID, after seconds: TimeInterval) {
         timers[id]?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            inboxBox.withLock { $0.append(.timer(id)) }
-            onWake?()
+            self?.enqueue(.timer(id))
         }
         timers[id] = item
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: item)

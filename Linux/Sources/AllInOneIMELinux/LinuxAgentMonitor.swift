@@ -32,15 +32,40 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
     /// Looks in a row at which every task only waited for the user: then it looks less often (a
     /// minute, then five), until `@tasks` asks again — the Mac's back-off.
     private var waitingLooks = 0
+    /// Polls in a row that failed (the CLI errored or timed out): the next look waits longer
+    /// each time, and a failure never counts as a look at which tasks only waited.
+    private var consecutiveFailures = 0
+    /// Saves, one at a time and snapshot inside: an older save can never land after a newer one
+    /// and put the watch back.
+    private let saveLock = NSLock()
+    /// Corrupt-and-unmoved or unreadable at load: saves refuse to overwrite it.
+    private var saveBlocked = false
 
     public init(file: URL = CorePaths.dataDir.appendingPathComponent("agent-watch.json"),
                 notify: @escaping @Sendable (String, String) -> Void = {
                     LinuxDesktopNotification.send(title: $0, body: $1)
-                }) {
+                },
+                moveAside: (@Sendable (URL) -> URL?)? = nil) {
         self.file = file
         self.notify = notify
-        watch = (try? Data(contentsOf: file))
-            .flatMap { try? JSONDecoder().decode(AgentWatch.self, from: $0) } ?? AgentWatch()
+        switch LinuxPrivateFiles.readStoreFile(file) {
+        case .missing:
+            watch = AgentWatch()
+        case .unreadable:
+            saveBlocked = true
+            watch = AgentWatch()
+        case let .data(data):
+            if let decoded = try? JSONDecoder().decode(AgentWatch.self, from: data) {
+                watch = decoded
+            } else {
+                // Corrupt is moved aside, not read as an empty watch the next save overwrites:
+                // it holds the tasks' prompts. Where it can't be moved, saves refuse.
+                if (moveAside ?? { LinuxPrivateFiles.moveAsideCorrupt($0) })(file) == nil, FileManager.default.fileExists(atPath: file.path) {
+                    saveBlocked = true
+                }
+                watch = AgentWatch()
+            }
+        }
         // Tasks from before a restart are watched again, as the Mac's `setUp` sees to.
         schedule()
     }
@@ -50,7 +75,18 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
 
     /// The interval the next look is due after, as the Mac's monitor counts it. The lock is held.
     private var currentInterval: TimeInterval {
-        guard !watch.isEmpty, watch.allWaiting else { return Self.interval }
+        Self.pollInterval(allWaiting: !watch.isEmpty && watch.allWaiting,
+                          waitingLooks: waitingLooks, consecutiveFailures: consecutiveFailures)
+    }
+
+    /// How long until the next poll: the plain interval while tasks run; a minute, then five,
+    /// while they only wait; and after failures a doubling wait (capped at five minutes) that a
+    /// success resets — a broken CLI is not asked every eight seconds forever.
+    static func pollInterval(allWaiting: Bool, waitingLooks: Int, consecutiveFailures: Int) -> TimeInterval {
+        if consecutiveFailures > 0 {
+            return min(300, interval * pow(2, Double(min(consecutiveFailures, 6))))
+        }
+        guard allWaiting else { return interval }
         return waitingLooks < 5 ? 60 : 300
     }
 
@@ -130,14 +166,52 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
     public func open(_ id: String) {
         Task { [weak self] in
             guard let self else { return }
-            let sessions = (try? await Self.run(claude, ClaudeAgents.listArguments))
-                .map { ClaudeAgents.sessions(from: Data($0.utf8)) } ?? []
-            let session = sessions.first { $0.shortID == id || $0.sessionId.hasPrefix(id) }
-            let running = session?.pid.map { FileManager.default.fileExists(atPath: "/proc/\($0)") } ?? true
-            let (arguments, directory) = session.map { ClaudeAgents.openArguments($0, isRunning: running) }
-                ?? (["attach", id], nil)
-            try? LinuxTerminalLauncher.shared.launchCommand([claude] + arguments, directory: directory)
+            let listed = try? await Self.run(claude, ClaudeAgents.listArguments)
+            let sessions = listed.map { ClaudeAgents.sessions(from: Data($0.utf8)) } ?? []
+            // The session named exactly (its short id, or its whole session id): a prefix that
+            // happens to match another session must never open that one instead.
+            if let session = Self.resolve(id: id, in: sessions) {
+                let running = session.pid.map { Self.isClaudeProcess(pid: $0) } ?? false
+                let (arguments, directory) = ClaudeAgents.openArguments(session, isRunning: running)
+                do {
+                    try LinuxTerminalLauncher.shared.launchCommand([claude] + arguments, directory: directory)
+                } catch {
+                    FileHandle.standardError.write(Data(
+                        "allinoneime-linux: the agent session couldn't be opened in a terminal: \(error.localizedDescription)\n".utf8))
+                }
+            } else if listed == nil {
+                // The list itself couldn't be had: the id as picked is handed to attach as it
+                // stands, as before — there is no other session it could be mistaken for here.
+                do {
+                    try LinuxTerminalLauncher.shared.launchCommand([claude, "attach", id], directory: nil)
+                } catch {
+                    FileHandle.standardError.write(Data(
+                        "allinoneime-linux: the agent session couldn't be opened in a terminal: \(error.localizedDescription)\n".utf8))
+                }
+            } else {
+                FileHandle.standardError.write(Data(
+                    "allinoneime-linux: the agent session to open is no longer listed; nothing opened\n".utf8))
+            }
         }
+    }
+
+    /// The session `id` names exactly — its short id or its whole session id — or nil. A prefix
+    /// of a session id is not a name: two sessions can share one, and the first of them is not
+    /// the one that was picked.
+    static func resolve(id: String, in sessions: [AgentSession]) -> AgentSession? {
+        sessions.first { $0.shortID == id || $0.sessionId == id }
+    }
+
+    /// Whether `pid` is a Claude Code process now, by its `/proc` command line — a pid the
+    /// session left behind may have been reused by anything since, and attaching to it (or
+    /// counting the task as running) would be acting on a stranger's process.
+    static func isClaudeProcess(pid: Int, procRoot: String = "/proc") -> Bool {
+        guard pid > 0, let cmdline = try? Data(contentsOf: URL(fileURLWithPath: "\(procRoot)/\(pid)/cmdline"))
+        else { return false }
+        let arguments = cmdline.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        guard let program = arguments.first else { return false }
+        return (program as NSString).lastPathComponent == "claude"
+            || arguments.contains { ($0 as NSString).lastPathComponent == "claude" }
     }
 
     /// The state under its lock, in one call: the monitor's async work (`list`, a poll) goes through
@@ -170,8 +244,9 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
     /// Someone looks at the tasks: every few seconds again.
     private func lookOftenAgain() {
         lock.lock()
-        guard waitingLooks > 0 else { lock.unlock(); return }
+        guard waitingLooks > 0 || consecutiveFailures > 0 else { lock.unlock(); return }
         waitingLooks = 0
+        consecutiveFailures = 0
         let old = timer
         timer = nil
         lock.unlock()
@@ -186,14 +261,20 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
         lock.unlock()
         Task { [weak self] in
             guard let self else { return }
-            defer {
-                locked {
-                    polling = false
+            let output = try? await Self.run(claude, ClaudeAgents.listArguments)
+            locked {
+                polling = false
+                if output == nil {
+                    // A failed look is not a look at which tasks only waited: it backs off on
+                    // its own count and leaves the waiting count as it was.
+                    consecutiveFailures += 1
+                } else {
+                    consecutiveFailures = 0
                     waitingLooks = watch.allWaiting ? waitingLooks + 1 : 0
                 }
-                schedule()
             }
-            guard let output = try? await Self.run(claude, ClaudeAgents.listArguments) else { return }
+            defer { schedule() }
+            guard let output else { return }
             let sessions = ClaudeAgents.sessions(from: Data(output.utf8))
             let events = locked { () -> [AgentWatch.Event] in
                 seen = Self.newest(sessions)  // what `@tasks` shows at once next
@@ -207,24 +288,37 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
     /// A task done, or waiting for the user: a desktop notification, as the Mac's monitor posts its
     /// own — a bubble only (no click comes back on Linux), so the body says where to go on.
     private func announce(_ event: AgentWatch.Event) {
+        // Generic words only: the prompt, the session's name and its reply would travel in
+        // notify-send's argv, readable in `/proc` by every local user. `@tasks` shows the rest.
         switch event {
-        case let .done(task, session):
-            let reply = ClaudeAgents.lastReply(sessionId: session.sessionId, cwd: session.cwd)
-            notify(tr("Claude 完成了：", "Claude is done: ") + (session.name ?? task.prompt),
-                   reply.map { String($0.prefix(240)) } ?? tr("在 @tasks 里查看", "See it under @tasks"))
-        case let .needsYou(task, session):
-            notify(tr("Claude 在等你：", "Claude needs you: ") + (session.name ?? task.prompt),
+        case .done:
+            notify(tr("Claude 完成了", "Claude is done"),
+                   tr("在 @tasks 里查看", "See it under @tasks"))
+        case .needsYou:
+            notify(tr("Claude 在等你", "Claude needs you"),
                    tr("在 @tasks 里打开它，在终端里继续", "Open it under @tasks to go on in a terminal"))
         }
     }
 
     private func save() {
+        saveLock.lock()
+        defer { saveLock.unlock() }
+        guard !locked({ saveBlocked }) else {
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: agent watch not written: its file is corrupt or unreadable and couldn't be moved aside\n".utf8))
+            return
+        }
         let current = locked { watch }
         guard let data = try? JSONEncoder().encode(current) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        try? Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
+        do {
+            try Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
+        } catch {
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: agent watch couldn't be written: \(error.localizedDescription)\n".utf8))
+        }
     }
 
     /// Why a background start or list didn't happen; the Mac's `AgentMonitor.AgentError`, worded the
@@ -254,9 +348,14 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
                 }
                 let result: ProcessOutput.Result
                 do {
-                    result = try ProcessOutput.run(url, arguments,
-                                                   environment: LinuxShellEnvironment.current(with: []),
-                                                   directory: CorePaths.home, timeout: timeout)
+                    // With what Claude Code needs in its environment (its config dir, its
+                    // provider variables), as the question sessions are started — a monitor
+                    // without them lists another installation's sessions, or none.
+                    result = try ProcessOutput.run(
+                        url, arguments,
+                        environment: LinuxShellEnvironment.current(
+                            with: SessionAgent.claude.environmentVariables),
+                        directory: CorePaths.home, timeout: timeout)
                 } catch {
                     continuation.resume(throwing: error)
                     return

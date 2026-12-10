@@ -8,11 +8,16 @@ public final class LinuxOpenHistory: @unchecked Sendable {
     public static let shared = LinuxOpenHistory()
 
     private let file: URL
+    private let moveAside: @Sendable (URL) -> URL?
     private let lock = NSLock()
     private var history: OpenHistory?
+    /// Corrupt-and-unmoved or unreadable: records refuse to save over it.
+    private var saveBlocked = false
 
-    public init(file: URL = CorePaths.dataDir.appendingPathComponent("open-history.json")) {
+    public init(file: URL = CorePaths.dataDir.appendingPathComponent("open-history.json"),
+                moveAside: (@Sendable (URL) -> URL?)? = nil) {
         self.file = file
+        self.moveAside = moveAside ?? { LinuxPrivateFiles.moveAsideCorrupt($0) }
     }
 
     /// The history as it stands (loaded once, then kept).
@@ -20,12 +25,8 @@ public final class LinuxOpenHistory: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let history { return history }
-        var loaded = OpenHistory()
-        if let data = try? Data(contentsOf: file),
-           let decoded = try? JSONDecoder().decode(OpenHistory.self, from: data) {
-            loaded = decoded
-        }
-        history = loaded
+        let loaded = loadLocked()
+        if !saveBlocked { history = loaded }
         return loaded
     }
 
@@ -33,22 +34,43 @@ public final class LinuxOpenHistory: @unchecked Sendable {
     public func record(_ path: String) {
         lock.lock()
         var current = history ?? loadLocked()
+        guard !saveBlocked else { lock.unlock(); return }
         current.record(path)
         history = current
         lock.unlock()
         if let data = try? JSONEncoder().encode(current) {
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                      withIntermediateDirectories: true)
-            try? Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
+            do {
+                try Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
+            } catch {
+                FileHandle.standardError.write(Data(
+                    "allinoneime-linux: open history couldn't be written: \(error.localizedDescription)\n".utf8))
+            }
         }
     }
 
-    /// `load` without the lock (the caller holds it).
+    /// `load` without the lock (the caller holds it). A file that doesn't parse is moved
+    /// aside, so the next record doesn't overwrite what was there.
     private func loadLocked() -> OpenHistory {
-        if let data = try? Data(contentsOf: file),
-           let decoded = try? JSONDecoder().decode(OpenHistory.self, from: data) {
-            return decoded
+        switch LinuxPrivateFiles.readStoreFile(file) {
+        case .missing:
+            saveBlocked = false
+            return OpenHistory()
+        case .unreadable:
+            saveBlocked = true
+            return OpenHistory()
+        case let .data(data):
+            if let decoded = try? JSONDecoder().decode(OpenHistory.self, from: data) {
+                saveBlocked = false
+                return decoded
+            }
+            if moveAside(file) == nil, FileManager.default.fileExists(atPath: file.path) {
+                saveBlocked = true
+            } else {
+                saveBlocked = false
+            }
+            return OpenHistory()
         }
-        return OpenHistory()
     }
 }

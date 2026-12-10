@@ -45,12 +45,39 @@ public enum LinuxUserDictionary {
     /// others, listed by the CLI so nothing the store holds is invisible here).
     public static func dictionaries() throws -> [PersonalDictionary] { try store.list() }
 
-    /// The page's dictionary's entries, in the order its table holds them; none, when it isn't there.
+    /// The page's dictionary's entries, in the order its table holds them; none, when it isn't
+    /// there. A dictionary the store lists whose table can't be found or read throws instead of
+    /// reading as empty: `add` rewrites the whole set from what this returns, so an unreadable
+    /// dictionary read as empty would be replaced by the one new entry.
     public static func entries() throws -> [Entry] {
         let store = store
-        guard try store.list().contains(where: { $0.name == dictionaryName }) else { return [] }
-        guard let table = tableURL(in: store.userDirectory) else { return [] }
-        return try readEntries(from: table)
+        if let table = tableURL(in: store.userDirectory) {
+            return try readEntries(from: table)
+        }
+        // No table found. That is an empty dictionary only when nothing says one exists: the
+        // store listing it, or the manifest naming it (the store's own list drops a listed
+        // dictionary whose table is gone, so the manifest is checked directly), or a manifest
+        // that can't be read at all.
+        let listed = try store.list().contains(where: { $0.name == dictionaryName })
+        if listed || manifestState(in: store.userDirectory) != .absent {
+            throw PersonalDictionaryError.invalid(
+                "the personal dictionary is listed but its table can't be found; not touching it")
+        }
+        return []
+    }
+
+    private enum ManifestState { case absent, present }
+
+    /// Whether a manifest stands in the folder naming this dictionary, or standing unreadable:
+    /// either way a missing table is a loss to report, not an empty dictionary.
+    private static func manifestState(in userDirectory: URL) -> ManifestState {
+        let manifest = userDirectory.appendingPathComponent("allinoneime_personal/manifest.json")
+        guard let data = try? Data(contentsOf: manifest) else {
+            return FileManager.default.fileExists(atPath: manifest.path) ? .present : .absent
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let listed = object["dictionaries"] as? [[String: Any]] else { return .present }
+        return listed.contains(where: { $0["name"] as? String == dictionaryName }) ? .present : .absent
     }
 
     /// Adds an entry, or replaces the one with the same text and code (its weight is the new one's).
@@ -82,12 +109,16 @@ public enum LinuxUserDictionary {
                                        shapeCode: config.typedShapeCode)
             return
         }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aioime-userdict", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let source = folder.appendingPathComponent(sourceFileName)
         let text = "---\nname: \(dictionaryName)\nversion: \"1\"\nsort: by_weight\n...\n"
             + entries.map { "\($0.text)\t\($0.code)\t\($0.weight)\n" }.joined()
-        try text.write(to: source, atomically: true, encoding: .utf8)
+        // The entries are the user's own words: an exclusively created 0600 file in a private
+        // 0700 directory under an unpredictable name (the file keeps its label name inside it,
+        // which the store records), deleted after the import — never a fixed /tmp path another
+        // local user could plant a symlink on or read.
+        let folder = try LinuxPrivateFiles.makePrivateTempDirectory(prefix: "aioime-userdict")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent(sourceFileName)
+        try LinuxPrivateFiles.writePrivateFile(Data(text.utf8), to: source)
         _ = try store.importDictionary(from: source, fuzzyPinyin: config.fuzzyPinyin,
                                        characters: config.typedChinese, scheme: config.typedPinyin,
                                        shapeCode: config.typedShapeCode)
@@ -117,19 +148,33 @@ public enum LinuxUserDictionary {
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let listed = object["dictionaries"] as? [[String: Any]],
            let ours = listed.first(where: { $0["name"] as? String == dictionaryName }),
-           let token = ours["token"] as? String {
+           let token = ours["token"] as? String, isValidToken(token) {
             let table = folder.appendingPathComponent(token + ".dict.yaml")
-            if FileManager.default.fileExists(atPath: table.path) { return table }
+            if isRegularFile(table) { return table }
         }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         var newest: (url: URL, written: Date)?
         for name in names where name.hasSuffix(".dict.yaml") {
             let table = folder.appendingPathComponent(name)
-            guard saysName(table) == dictionaryName else { continue }
+            guard isRegularFile(table), saysName(table) == dictionaryName else { continue }
             let written = (try? FileManager.default.attributesOfItem(atPath: table.path))?[.modificationDate] as? Date ?? .distantPast
             if newest.map({ $0.written < written }) ?? true { newest = (table, written) }
         }
         return newest?.url
+    }
+
+    /// A manifest token as the store mints it: one plain file-name word. Anything with a slash,
+    /// a dot or a `..` in it is not followed out of the folder.
+    static func isValidToken(_ token: String) -> Bool {
+        !token.isEmpty && token.count <= 128
+            && token.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+    }
+
+    /// A regular file, not a symlink to one: the table read back is the store's own file.
+    private static func isRegularFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
     /// What a table's second line says it is (the store writes it there as JSON): its dictionary's name.

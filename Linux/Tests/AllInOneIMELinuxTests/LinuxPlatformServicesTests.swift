@@ -116,7 +116,7 @@ import Testing
 
     @Test func aTerminalScriptChangesIntoItsDirectoryFirst() {
         #expect(LinuxTerminalLauncher.script(for: ["claude", "attach", "x"], directory: "/tmp/some dir")
-            == "cd '/tmp/some dir' && 'claude' 'attach' 'x'; exec bash")
+            .hasPrefix("cd '/tmp/some dir' && 'claude' 'attach' 'x'; __aioime_status=$?"))
         #expect(LinuxTerminalLauncher.script(for: ["claude"], directory: nil)
             == LinuxTerminalLauncher.script(for: ["claude"]))
         #expect(LinuxTerminalLauncher.script(for: ["claude"], directory: "")

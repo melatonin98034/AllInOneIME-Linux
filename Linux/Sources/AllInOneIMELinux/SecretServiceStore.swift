@@ -38,14 +38,17 @@ extension APIKeys.Keychain {
 }
 
 /// The calls themselves, over `CSecretService`'s fixed signatures. A failure's words are kept for the
-/// store's `message` (the core asks for them by the status code, not at the failure).
+/// store's `message` (the core asks for them by the status code, not at the failure) — on the
+/// thread that failed, so two providers' saves racing on different threads never report each
+/// other's reason.
 enum SecretService {
-    /// The code every failure here reports; `lastError` holds its words.
+    /// The code every failure here reports; the calling thread's last error holds its words.
     private static let failureCode: Int32 = -2
-    private static let lastError = LockedBox<String?>(nil)
+    private static let lastErrorKey = "allinoneime.secretService.lastError"
 
     static func message(for code: Int32) -> String? {
-        code == failureCode ? (lastError.withLock { $0 } ?? "The Secret Service failed") : nil
+        guard code == failureCode else { return nil }
+        return Thread.current.threadDictionary[lastErrorKey] as? String ?? "The Secret Service failed"
     }
 
     // MARK: Queries
@@ -65,10 +68,19 @@ enum SecretService {
         }
         defer { aioime_secret_string_free(joined) }
         let text = String(cString: joined)
-        return text.isEmpty ? [] : text.split(separator: "\n").map(String.init).sorted()
+        // One entry per account, however many items it has (the C side dedupes too; a provider
+        // listed twice would be synced and shown twice).
+        return text.isEmpty ? [] : Array(Set(text.split(separator: "\n").map(String.init))).sorted()
     }
 
     static func attributes(_ account: String) -> APIKeys.ItemAttributes? {
+        attributesResult(account).attributes
+    }
+
+    /// `attributes` with the reason kept: no such item, or the keyring failed. `setComment`
+    /// must tell them apart — a failure read as "not there" would report the key gone.
+    private static func attributesResult(_ account: String)
+        -> (attributes: APIKeys.ItemAttributes?, missing: Bool) {
         var label: UnsafeMutablePointer<CChar>?
         var comment: UnsafeMutablePointer<CChar>?
         var ending: UnsafeMutablePointer<CChar>?
@@ -76,32 +88,41 @@ enum SecretService {
         var created: Int64 = -1
         var modified: Int64 = -1
         var error: UnsafeMutablePointer<CChar>?
-        guard aioime_secret_attributes(APIKeys.service, account, &label, &comment, &ending, &saved,
-                                       &created, &modified, &error) == 0 else {
+        let status = aioime_secret_attributes(APIKeys.service, account, &label, &comment, &ending, &saved,
+                                              &created, &modified, &error)
+        guard status == 0 else {
             note(error)
-            return nil
+            return (nil, status == 1)
         }
+        note(nil)
         defer {
             aioime_secret_string_free(label)
             aioime_secret_string_free(comment)
             aioime_secret_string_free(ending)
             aioime_secret_string_free(saved)
         }
-        return APIKeys.ItemAttributes(
+        return (APIKeys.ItemAttributes(
             created: stamp(created), modified: stamp(modified),
             comment: string(comment), ending: string(ending), label: string(label),
-            saved: string(saved).flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) })
+            saved: string(saved).flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) }), false)
     }
 
     static func read(_ account: String) -> String? {
+        readResult(account).secret
+    }
+
+    /// `read` with the reason kept, as `attributesResult` keeps it.
+    private static func readResult(_ account: String) -> (secret: String?, missing: Bool) {
         var secret: UnsafeMutablePointer<CChar>?
         var error: UnsafeMutablePointer<CChar>?
-        guard aioime_secret_read(APIKeys.service, account, &secret, &error) == 0, let secret else {
+        let status = aioime_secret_read(APIKeys.service, account, &secret, &error)
+        guard status == 0, let secret else {
             note(error)
-            return nil
+            return (nil, status == 1)
         }
+        note(nil)
         defer { aioime_secret_string_free(secret) }
-        return String(cString: secret)
+        return (String(cString: secret), false)
     }
 
     // MARK: Changes
@@ -109,14 +130,31 @@ enum SecretService {
     static func write(account: String, key: String, label: String, comment: String, ending: String?,
                       saved: Date?) -> APIKeys.KeychainStatus {
         var error: UnsafeMutablePointer<CChar>?
-        let status = aioime_secret_write(APIKeys.service, account, key, label, comment, ending ?? "",
-                                         saved.map { String(Int($0.timeIntervalSince1970)) } ?? "", &error)
-        if status != 0 { note(error) }
+        // A nil ending/saved is passed as nil, not "": the attribute stays off the item rather
+        // than being written empty over what a previous save knew.
+        let status = ending.withCStringOrNil { endingPointer in
+            saved.map { String(Int($0.timeIntervalSince1970)) }.withCStringOrNil { savedPointer in
+                aioime_secret_write(APIKeys.service, account, key, label, comment,
+                                    endingPointer, savedPointer, &error)
+            }
+        }
+        note(status == 0 ? nil : error)
         return status == 0 ? .ok : .failed(failureCode)
     }
 
     static func setComment(_ account: String, _ comment: String) -> APIKeys.KeychainStatus {
-        guard let attributes = attributes(account), let key = read(account) else { return .notFound }
+        // The whole item is rewritten with the new comment (the write itself stores the
+        // replacement before deleting the old item, so a failure keeps the key). Every other
+        // field rides across as read — nil stays nil — and a keyring failure is reported as
+        // one, never as the key being gone.
+        let found = attributesResult(account)
+        guard let attributes = found.attributes else {
+            return found.missing ? .notFound : .failed(failureCode)
+        }
+        let read = readResult(account)
+        guard let key = read.secret else {
+            return read.missing ? .notFound : .failed(failureCode)
+        }
         return write(account: account, key: key, label: attributes.label ?? APIKeys.service, comment: comment,
                      ending: attributes.ending, saved: attributes.saved)
     }
@@ -124,7 +162,9 @@ enum SecretService {
     static func delete(_ account: String) -> APIKeys.KeychainStatus {
         var error: UnsafeMutablePointer<CChar>?
         switch aioime_secret_clear(APIKeys.service, account, &error) {
-        case 0: return .ok
+        case 0:
+            note(nil)
+            return .ok
         case 1: return .notFound
         default:
             note(error)
@@ -142,10 +182,22 @@ enum SecretService {
         pointer.map { String(cString: $0) }
     }
 
-    /// Keeps a failure's words for `message(for:)`, and releases the string.
+    /// Keeps a failure's words for `message(for:)` on this thread, and releases the string;
+    /// nil clears them, so a success never leaves an earlier failure's words to be reported.
     private static func note(_ error: UnsafeMutablePointer<CChar>?) {
-        guard let error else { return }
-        lastError.withLock { $0 = String(cString: error) }
+        guard let error else {
+            Thread.current.threadDictionary.removeObject(forKey: lastErrorKey)
+            return
+        }
+        Thread.current.threadDictionary[lastErrorKey] = String(cString: error)
         aioime_secret_string_free(error)
+    }
+}
+
+extension Optional where Wrapped == String {
+    /// The string as a C string for the call, or nil: how an absent attribute is passed.
+    fileprivate func withCStringOrNil<T>(_ body: (UnsafePointer<CChar>?) -> T) -> T {
+        guard let self else { return body(nil) }
+        return self.withCString { body($0) }
     }
 }

@@ -66,73 +66,136 @@ public final class LinuxReminderStore: @unchecked Sendable {
     }
 
     private let file: URL
+    private let moveAside: @Sendable (URL) -> URL?
     private let lock = NSLock()
     private var stored: [Stored]?
-    /// The file as this process last read or wrote it (its time and size): another process writing the
-    /// file (the engine adds, the scheduler's fire command marks) is seen by `refreshLocked`, so a save
-    /// from a stale memory never drops what the other kept.
-    private var loadedStamp: Stamp?
+    /// The file's content hash as this process last read or wrote it: another process writing the
+    /// file (the engine adds, the scheduler's fire command marks) is seen by `refreshLocked` —
+    /// by content, so a same-size rewrite inside one modification-time tick is seen too — and a
+    /// save from a stale memory never drops what the other kept.
+    private var loadedHash: String?
 
-    private struct Stamp: Equatable {
-        var modified: Date
-        var size: Int
+    /// Where the reminders are kept (the daemon's lock lives beside it).
+    public var fileURL: URL { file }
+
+    private var lockFile: URL {
+        file.deletingLastPathComponent().appendingPathComponent(file.lastPathComponent + ".lock")
     }
 
-    public init(file: URL = LinuxPaths.remindersFile) {
+    public init(file: URL = LinuxPaths.remindersFile,
+                moveAside: (@Sendable (URL) -> URL?)? = nil) {
         self.file = file
+        self.moveAside = moveAside ?? { LinuxPrivateFiles.moveAsideCorrupt($0) }
     }
 
-    private func stamp(of file: URL) -> Stamp? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
-              let modified = attributes[.modificationDate] as? Date,
-              let size = (attributes[.size] as? NSNumber)?.intValue else { return nil }
-        return Stamp(modified: modified, size: size)
+    private func hash(of data: Data?) -> String? {
+        data.map { LinuxSHA256.hexDigest(of: $0) }
     }
 
+    /// The reminders as loaded, loading on first ask. A corrupt file is moved aside (never read
+    /// as empty and then overwritten by the next add); one that can't be moved aside is left
+    /// alone and this process keeps nothing rather than overwrite it (`save` refuses then).
     private func loaded() -> [Stored] {
         if let stored { return stored }
         var loaded: [Stored] = []
-        if let data = try? Data(contentsOf: file),
-           let decoded = try? JSONDecoder().decode([Stored].self, from: data) {
-            loaded = decoded
+        switch LinuxPrivateFiles.readStoreFile(file) {
+        case .missing:
+            loadedHash = nil
+        case .unreadable:
+            // There but unreadable is not empty: saves refuse (below), and the
+            // empty answer is not cached, so a repaired file is read next time.
+            corruptUnmoved = true
+            return []
+        case let .data(data):
+            if let decoded = try? JSONDecoder().decode([Stored].self, from: data) {
+                loaded = decoded
+                loadedHash = hash(of: data)
+            } else if moveAside(file) == nil,
+                      FileManager.default.fileExists(atPath: file.path) {
+                corruptUnmoved = true
+                return []
+            } else {
+                loadedHash = nil
+            }
         }
+        corruptUnmoved = false
         stored = loaded
-        loadedStamp = stamp(of: file)
         return loaded
     }
 
-    /// The file as it is now, when it changed on disk since this process loaded it: the list is the
-    /// file's again. With `lock` held, before a change is saved (`add`, `markFired`).
+    /// The file is corrupt-and-unmoved or unreadable: saves refuse, so it is never overwritten.
+    private var corruptUnmoved = false
+
+    /// The file as it is now, where another process changed it since this one loaded it: the
+    /// list is the file's again. With `lock` held, before a change is saved and before a read
+    /// that must be current (`add`, `markFired`, `dueUnfired`, `all`).
     private func refreshLocked() {
-        guard stored != nil, let current = stamp(of: file), current != loadedStamp else { return }
-        _ = loadedDiscarding()
-    }
-
-    private func loadedDiscarding() -> [Stored] {
+        guard stored != nil else { return }
+        let data: Data?
+        switch LinuxPrivateFiles.readStoreFile(file) {
+        case .missing: data = nil
+        case let .data(bytes): data = bytes
+        case .unreadable:
+            // Became unreadable under us: drop the cache so `loaded` re-reads
+            // and blocks saves, rather than saving over what can't be read.
+            stored = nil
+            loadedHash = nil
+            return
+        }
+        guard hash(of: data) != loadedHash else { return }
         stored = nil
-        loadedStamp = nil
-        return loaded()
+        loadedHash = nil
+        corruptUnmoved = false
+        _ = loaded()
     }
 
-    private func save(_ entries: [Stored]) {
-        stored = entries
-        guard let data = try? JSONEncoder().encode(entries) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        try? Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
-        loadedStamp = stamp(of: file)
-    }
-
-    /// Keeps a confirmed draft; the stored reminder (with its new id) is returned.
+    /// `entries` written, and only then kept in memory: false where the write failed (or a
+    /// corrupt file stands unmoved), with memory and the file both as they were — so a caller
+    /// never reports saved what isn't, and a later try starts from the truth.
     @discardableResult
-    public func add(_ draft: ReminderDraft, created: Date = Date()) -> Stored {
+    private func save(_ entries: [Stored]) -> Bool {
+        guard !corruptUnmoved else {
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: reminders not written: the store file is corrupt and couldn't be moved aside\n".utf8))
+            return false
+        }
+        guard let data = try? JSONEncoder().encode(entries) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
+        } catch {
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: reminders couldn't be written: \(error.localizedDescription)\n".utf8))
+            return false
+        }
+        stored = entries
+        loadedHash = hash(of: data)
+        return true
+    }
+
+    /// Keeps a confirmed draft; the stored reminder (with its new id) is returned, or nil where
+    /// it couldn't be written — then nothing was kept, in memory or on disk. The whole
+    /// read-modify-write holds the store's file lock, so the engine adding and the fire command
+    /// marking in another process cannot interleave and drop each other's change.
+    @discardableResult
+    public func addStored(_ draft: ReminderDraft, created: Date = Date()) -> Stored? {
         lock.lock()
         defer { lock.unlock() }
-        refreshLocked()
-        let entry = Stored(draft: draft, id: UUID().uuidString, created: created)
-        save(loaded() + [entry])
-        return entry
+        return LinuxPrivateFiles.withFileLock(lockFile) {
+            refreshLocked()
+            let entry = Stored(draft: draft, id: UUID().uuidString, created: created)
+            return save(loaded() + [entry]) ? entry : nil
+        }
+    }
+
+    /// `addStored` for a caller that cannot act on failure: the reminder as it would be stored.
+    /// Prefer `addStored` — this one cannot say whether it was kept.
+    @discardableResult
+    public func add(_ draft: ReminderDraft, created: Date = Date()) -> Stored {
+        addStored(draft, created: created)
+            ?? Stored(draft: draft, id: UUID().uuidString, created: created)
     }
 
     /// Every reminder kept, the soonest due first and those without a date last (then by title):
@@ -140,12 +203,14 @@ public final class LinuxReminderStore: @unchecked Sendable {
     public func all() -> [Stored] {
         lock.lock()
         defer { lock.unlock() }
+        refreshLocked()
         return loaded().sorted { ($0.dueDate, $0.title) < ($1.dueDate, $1.title) }
     }
 
     public var isEmpty: Bool {
         lock.lock()
         defer { lock.unlock() }
+        refreshLocked()
         return loaded().isEmpty
     }
 
@@ -153,6 +218,7 @@ public final class LinuxReminderStore: @unchecked Sendable {
     public func reminder(id: String) -> Stored? {
         lock.lock()
         defer { lock.unlock() }
+        refreshLocked()
         return loaded().first { $0.id == id }
     }
 
@@ -169,31 +235,46 @@ public final class LinuxReminderStore: @unchecked Sendable {
             .sorted { ($0.dueDate, $0.title) < ($1.dueDate, $1.title) }
     }
 
-    /// The alarm for `id` fired at `when`: kept, so it never fires twice. False when there is no such
-    /// reminder, or it had fired already.
+    /// The alarm for `id` fired at `when`: kept, so it never fires twice — claimed under the
+    /// store's file lock, so the watcher and a systemd timer reaching it together fire it once
+    /// between them. False when there is no such reminder, it had fired already, or the claim
+    /// couldn't be written (then it has not fired, and a later pass may still fire it).
     @discardableResult
     public func markFired(id: String, at when: Date = Date()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        refreshLocked()
-        var entries = loaded()
-        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].fired == nil else { return false }
-        entries[index].fired = when.timeIntervalSince1970
-        save(entries)
-        return true
+        return LinuxPrivateFiles.withFileLock(lockFile) {
+            refreshLocked()
+            var entries = loaded()
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].fired == nil else { return false }
+            entries[index].fired = when.timeIntervalSince1970
+            return save(entries)
+        }
     }
 }
 
 /// A desktop notification, the desktop's way: `notify-send` (libnotify), started through the core's
 /// process launcher and never waited for. When the tool isn't installed the notification is simply
 /// not shown — a silent degradation, by design: a reminder (or any caller) must never fail, or lose
-/// what it stored, because the desktop can't pop a bubble.
+/// what it stored, because the desktop can't pop a bubble. Callers pass only generic words: the
+/// title and body travel in the tool's argv, readable in `/proc` by every local user, so a
+/// reminder's own text (or an agent prompt, or a reply) never goes in them.
 public enum LinuxDesktopNotification {
+    /// `text` with the markup a notification body would otherwise interpret (`<b>`, links)
+    /// escaped to plain words: a title is text, never markup of its own choosing.
+    static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
     public static func send(title: String, body: String) {
         guard let tool = CommandRunner.resolve("notify-send", path: LinuxShellEnvironment.path) else { return }
         let launcher = Platform.current.processes
         guard launcher.canLaunch else { return }
-        let spec = LaunchSpec(executable: tool, arguments: [title, body],
+        // `--` first: a title starting with `-` is a title, not an option of notify-send's.
+        let spec = LaunchSpec(executable: tool, arguments: ["--", escaped(title), escaped(body)],
                               standardInput: .null, standardOutput: .null, standardError: .null)
         _ = try? launcher.launch(spec)
     }
@@ -208,8 +289,14 @@ public enum LinuxReminders {
     public static func add(_ draft: ReminderDraft, to store: LinuxReminderStore = sharedStore,
                            notify: @Sendable (String, String) -> Void = { LinuxDesktopNotification.send(title: $0, body: $1) },
                            arm: @Sendable (LinuxReminderStore.Stored) -> Void = { LinuxReminderScheduler.arm($0) }) {
-        let stored = store.add(draft)
-        notify("AllInOneIME", stored.title)
+        guard let stored = store.addStored(draft) else {
+            // Not kept: no "saved" notification and no alarm for a reminder that isn't there.
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: a reminder couldn't be stored; not announced, not armed\n".utf8))
+            notify("AllInOneIME", tr("提醒没能保存", "The reminder couldn't be saved"))
+            return
+        }
+        notify("AllInOneIME", tr("提醒已保存", "Reminder saved"))
         arm(stored)
     }
 }

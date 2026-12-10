@@ -60,6 +60,26 @@ import Testing
         #expect(try LinuxUserDictionary.dictionaries().isEmpty)
     }
 
+    @Test func aListedDictionaryWithNoTableThrowsInsteadOfReadingEmpty() throws {
+        let fixture = try Fixture()
+        try LinuxUserDictionary.add(.init(text: "紫葡萄鲸", code: "zi pu tao jing"), config: .default)
+        #expect(try LinuxUserDictionary.entries().count == 1)
+        // The table goes missing under a manifest that still lists the dictionary: entries
+        // must throw, and add must refuse rather than replace the whole dictionary.
+        let folder = fixture.user.appendingPathComponent("allinoneime_personal")
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        where name.hasSuffix(".dict.yaml") {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+        #expect(throws: PersonalDictionaryError.self) { try LinuxUserDictionary.entries() }
+        #expect(throws: PersonalDictionaryError.self) {
+            try LinuxUserDictionary.add(.init(text: "蓝莓象", code: "lan mei xiang"), config: .default)
+        }
+        #expect(!LinuxUserDictionary.isValidToken("../../etc/passwd"))
+        #expect(!LinuxUserDictionary.isValidToken("a/b"))
+        #expect(LinuxUserDictionary.isValidToken("abc-123_X"))
+    }
+
     @Test func invalidEntriesAreRefusedBeforeTheStore() throws {
         _ = try Fixture()
         #expect(throws: PersonalDictionaryError.self) {

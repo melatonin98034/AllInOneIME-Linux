@@ -10,19 +10,55 @@ public enum LinuxSHA256 {
     }
 
     public static func digest(of data: Data) -> [UInt8] {
-        var message = [UInt8](data)
-        let bitLength = UInt64(message.count) * 8
-        message.append(0x80)
-        while message.count % 64 != 56 { message.append(0) }
-        for shift in stride(from: 56, through: 0, by: -8) {
-            message.append(UInt8((bitLength >> shift) & 0xFF))
+        var hasher = Hasher()
+        hasher.update(data)
+        return hasher.finalize()
+    }
+
+    /// The digest fed in pieces (a download hashed as it arrives, never held whole):
+    /// `update` with each chunk, `finalize` once at the end.
+    public struct Hasher {
+        private var state = initialState
+        private var pending: [UInt8] = []
+        private var total: UInt64 = 0
+
+        public init() {}
+
+        public mutating func update(_ data: Data) {
+            total &+= UInt64(data.count)
+            pending.append(contentsOf: data)
+            var offset = 0
+            while pending.count - offset >= 64 {
+                compress(Array(pending[offset..<offset + 64]))
+                offset += 64
+            }
+            if offset > 0 { pending.removeFirst(offset) }
         }
-        var state = initialState
-        for chunkStart in stride(from: 0, to: message.count, by: 64) {
+
+        public mutating func finalize() -> [UInt8] {
+            var tail = pending
+            let bitLength = total &* 8
+            tail.append(0x80)
+            while tail.count % 64 != 56 { tail.append(0) }
+            for shift in stride(from: 56, through: 0, by: -8) {
+                tail.append(UInt8((bitLength >> shift) & 0xFF))
+            }
+            for chunkStart in stride(from: 0, to: tail.count, by: 64) {
+                compress(Array(tail[chunkStart..<chunkStart + 64]))
+            }
+            pending = []
+            return state.flatMap { word in (0..<4).map { UInt8((word >> (24 - $0 * 8)) & 0xFF) } }
+        }
+
+        public mutating func hexDigest() -> String {
+            finalize().map { String(format: "%02x", $0) }.joined()
+        }
+
+        private mutating func compress(_ chunk: [UInt8]) {
             var words = [UInt32](repeating: 0, count: 64)
             for index in 0..<16 {
-                let at = chunkStart + index * 4
-                words[index] = message[at..<at + 4].reduce(0) { $0 << 8 | UInt32($1) }
+                let at = index * 4
+                words[index] = chunk[at..<at + 4].reduce(0) { $0 << 8 | UInt32($1) }
             }
             for index in 16..<64 {
                 let s0 = words[index - 15].rotatedRight(7) ^ words[index - 15].rotatedRight(18) ^ (words[index - 15] >> 3)
@@ -42,7 +78,6 @@ public enum LinuxSHA256 {
             state = [state[0] &+ a, state[1] &+ b, state[2] &+ c, state[3] &+ d,
                      state[4] &+ e, state[5] &+ f, state[6] &+ g, state[7] &+ h]
         }
-        return state.flatMap { word in (0..<4).map { UInt8((word >> (24 - $0 * 8)) & 0xFF) } }
     }
 
     private static let initialState: [UInt32] = [

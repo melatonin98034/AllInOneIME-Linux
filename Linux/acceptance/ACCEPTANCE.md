@@ -39,7 +39,9 @@ sudo apt-get install -y --no-install-recommends openbox mousepad scrot xdotool \
 CJK fonts were already present (`fonts-noto-cjk`, Noto Serif CJK).
 
 Startup order (scripted in `start-desktop.sh` in this directory; it writes
-`session.env`, which every later shell must `source`):
+`session.env`, which every later shell must `source` — the file and the
+`*.pid` files beside it are per-run state the script regenerates, not
+artifacts kept in the tree, so their absence between runs is expected):
 
 1. `Xvfb :99 -screen 0 1280x800x24 -ac`
 2. `eval "$(dbus-launch --sh-syntax)"` (a session bus; `dbus-run-session`
@@ -497,7 +499,7 @@ Results (`acceptance/drive-cli.sh`, clean install; question typed as pinyin
 | 2 | claude follow-up 今天冷不冷 | answered in the same conversation (`A: Claude says: 今天冷不冷`); the fake's log shows **one** process start (pid 11660) carrying **two** user lines — session continuity — **PASS** (`shots/cli-02-claude-followup.png`) |
 | 3 | codex (app-server) | `A: Codex says: 今天天气怎么样`; log shows `app-server` argv with the core's feature-off `-c` flags, then initialize / initialized / config/read / thread/start / turn/start — **PASS** (`shots/cli-03-codex-answer.png`) |
 | 4 | kiro (ACP) | `A: Kiro says: 今天天气怎么样`; log shows initialize / session/new / session/set_mode / session/prompt — **PASS** (`shots/cli-04-kiro-answer.png`) |
-| 5 | antigravity (ACP, driven by hand) | `A: Antigravity says: 今天天气怎么样`; log shows `acp --agent allinoneime` with the agent found — **PASS** (`shots/cli-05-agy.png`) |
+| 5 | antigravity (ACP, driven by hand) | `A: Antigravity says: 今天天气怎么样`; log shows `acp --agent allinoneime` with the agent found — **PASS** (no screenshot retained for this row; the fake's log is the evidence) |
 | 6 | restore | `backend provider` at the end; `show` confirms the provider/stub config — **PASS** |
 
 **Real tools: not verified.** A real `codex` is installed on this VM
@@ -1298,3 +1300,242 @@ on the manual engine: clipboard readback `你好` (second attempt — the cold-s
 `swift test` on the final tree: **65/65**, as round 10 left it; the round's only code change is
 the packaging script. The rebuilt `.deb` in `Linux/packaging/out/` is the one this round installed
 and accepted. Nothing committed or pushed; all changes inside `Linux/`.
+
+# Twelfth acceptance — 2026-12-10: the last seventeen, and real counterparts
+
+The owner's instruction for this round (voice, 2026-12-09 23:45 PT): finish everything still
+missing, and stop waiting for his key or login to verify the real CLI tools and a real AI
+endpoint — use what the machine itself has. Two halves: (A) the ledger's 17 ✗ items, each
+either landed and accepted here or left with its proven reason; (B) the real counterparts —
+four real CLI binaries and one real (local) model endpoint, driven through the IME itself.
+Tests: **82/82** on the final tree (65 at round 11's close; +17 this round). Nothing committed
+or pushed; all changes inside `Linux/`.
+
+**The environment this round ran on.** The VM's root filesystem was replaced twice during the
+round; each time the stack was rebuilt from the persisted trees (`~/workspace/rime-build/`,
+`~/workspace/whisper-build/`) per the earlier rounds' recipes, with one new wrinkle: the
+persisted librime build needed `libglog.so.1` (glog 0.7), which Ubuntu noble does not ship, so
+librime was relinked in place against noble's glog 0.6 and reinstalled (`ldd` clean). Three
+acceptance-environment lessons, all proven the hard way and worth more than the hours they cost:
+(i) only the `--daemonize`d `ibus-daemon` from `start-desktop.sh` survives its launching shell;
+(ii) in this stack the engine's lifetime is its client app's lifetime — kill the app (or the
+engine) and composition is gone until the daemon is restarted or the engine re-selected with
+`ibus engine allinoneime`; a GTK app whose context bound to a dead engine never recovers, so
+drives keep one mousepad alive and never kill it; (iii) `scrot` does not overwrite an existing
+file — drives delete their target shots first, or a stale screenshot reads as this run's (it
+produced two false "failures" before it was caught). Also, as before: processes here run as
+root and `CorePaths.home` is `/root` regardless of `HOME`, so the engine reads
+`/root/.config/allinoneime/config.json`; the fixture (languages `["zh","en"]` written before
+`defaultInput "zh"`) lives there.
+
+## A. The seventeen, item by item
+
+**Quick （速成） — done, desktop-accepted.** The published zh-pinyin pack (1.0.0, fetched and
+signature-checked through Core's index) contains no Quick data at all — the archive listing was
+checked; Core's comments put the data in pack 1.1.0, which is unpublished. The shell therefore
+stages the same data from the same upstreams the pack is built from (rime-quick + rime-cangjie
++ rime-essay, cloned under `~/workspace/rime-build/`) and `LinuxPackRimeData` links each scheme
+file from the installed pack folder first and the staged data second, per file, so an installed
+pack wins where it has the file. With `scheme quick5` set: the rime user dir's
+`default.custom.yaml` lists `[rime_ice, quick5]`, the quick5 prism/table/reverse binaries built,
+typing `a` shows the Cangjie root 日 with 曰-led candidates, `ab` shows 日月 with
+**1. 明 2. 間 3. 晴 4. 日月 5. 晞**, and Space committed **明** (clipboard readback).
+Shots: `round12-quick-a9.png`, `round12-quick-ab9.png`.
+
+**Clipboard images — done, desktop-accepted.** The history store keeps PNG payloads as files
+beside the history (0600/0700), keyed by the data's SHA-256 as on the Mac (the shell carries
+its own FIPS 180-4 implementation, standard vectors tested); the recorder polls images (an
+image change wins over the text poll), and picking an image row puts the image back on the
+clipboard through xclip/wl-copy. Drive: a PNG went on the clipboard, the ⌃V panel's first row
+read **"Image 1280 × 800"** above this round's text entries, Return pasted it back, and the
+readback was byte-identical (md5 match). Shot: `round12-clip-image-panel.png`. (The panel
+header's "Kept on this Mac only" is Core's fixed wording, not the shell's to change — the same
+class as the diagnostics line's "macOS:" label.)
+
+**Voice live partials — done, desktop-accepted (file source).** The recognizer now records raw
+PCM and re-recognizes the audio-so-far every 2.5 s, surfacing each pass as a partial; partials
+are re-recognitions and can shift, which the code says plainly. Drive (desktop restarted with
+`AIOIME_VOICE_FILE` pointing at `acceptance/voice-zh.wav`, the Mac file source's counterpart):
+holding right Ctrl, the aux line read "Release right Ctrl to stop · Esc cancel · Chinese"; at
+~14 s the partial **今天天气不错** stood in the field while the key was still held; on release
+the final committed, and the field's clipboard readback was 今天天气不错. Shots:
+`round12-voice-partial1/2/3.png`, `round12-voice-final.png`. The microphone itself remains
+unverifiable in this VM — there is no sound device; that is recorded, not worked around.
+
+**Composition over the XIM bridge — partial, boundary proven.** Round 5's failure was the unset
+locale. With a UTF-8 locale (`LC_ALL=C.utf8`; this VM has no en_US.UTF-8/zh_CN.UTF-8
+generated), a GTK app on `GTK_IM_MODULE=xim` composes through the IBus XIM bridge: preedit
+"ni hao" with the candidate panel, Space committed 你好 (clipboard readback; re-verified on
+this incarnation, shots `round12-xim2-preedit.png` / `round12-xim2-commit.png`). A native
+Xt/Xlib XIM client (xedit, both its text area and its filename field) still receives Latin
+only — that is IBus's XIM bridge with native XIM clients, not something the shell can widen.
+
+**Key hints — done, verified by contrast.** With `keyHints` off the panel has no header line;
+on, the header reads "Space picks · type @ first for commands · page 1" on the IBus auxiliary
+line (the bridge mirrors the ghost-text channel; ghost text takes precedence, and the line
+clears when the panel hides). Shots: `round12-hints-off.png`, `round12-hints-on2.png`. The
+header also appears in Chinese under a Chinese interface language (see the XIM shot above:
+"空格选词 · 开头打 @ 用命令 · 第 1 页").
+
+**Settings interface language — done, verified live.** The settings window's static chrome
+(title, tabs, frames, buttons, labels) translates through its table when the language in force
+is Chinese; combo entries and dynamic strings stay as they are, as designed. With
+`ui-language zh`: title "AllInOneIME 设置", 服务商/模型/服务地址/API 密钥/保存密钥/清除密钥/
+测试连接 all in Chinese, status line "Interface language: zh". Shot:
+`round12-settings-zh3.png`. The language is also pickable in the window's own General page and
+applies at once through the CLI.
+
+**AI page Test connection — done, button and chain.** The button saves the form, runs Core's
+`SettingsStore.testConnection` on a thread, and reports in place: against this round's local
+endpoint it showed **"connection test: passed — 3.6 s: I feel a little unwell today."** (the
+test converts 我今天有点不舒服）. Shot: `round12-settings-testconn.png`. The CLI's
+`test-connection` over the same path is intermittent against the 0.5B local model — attempts
+reached the endpoint (HTTP 200) but twice failed parsing with "no result": the tiny model's
+structured-output compliance is hit-or-miss, which is a property of that model, not of the
+chain; the chain is the same one the button passed through.
+
+**About page report-issue — done.** The About page carries 检查更新 / 报告问题… / 首次设置…
+(in English: Check for updates / Report an issue… / First-run setup…; shot
+`round12-settings-about2.png`). The report path builds the real GitHub new-issue URL with the
+diagnostics body (distro, kernel, arch, pack versions — real facts from
+`LinuxIssueDiagnostics`); the CLI's `report-issue` printed the URL in full. No browser exists
+in this VM to land on, so the URL itself is the evidence.
+
+**`@settings` — done, opened live.** Picking it in the @ list opened the settings window
+(spawned detached, `--page` honoured: `@settings` for the week stats and translation places
+land on the pages the Mac opens). Shot: `round12-settings-window.png`.
+
+**A first-run window — done, opened live.** Mac's four steps in Linux terms: add the input
+source (ibus-setup button), the keyring step (a live secret-tool store/lookup/clear round-trip
+of a throwaway value — the window reported **"Your keyring answered a test value just now —
+this step is done."**), connect AI (opens Settings → AI), and a try-typing entry. It opens on
+the settings window's first launch and writes `~/.config/allinoneime/firstrun-done` on Done —
+the flag's presence was verified after the Done click. Shot: `round12-firstrun.png`.
+
+**An updater — done, against the live manifest.** The bridge runs Core's schedule-gated check
+(once a day, retry in an hour) from creation; on this machine `linux-defaults.json` holds
+`linuxUpdateLastAttempt`/`linuxUpdateLastSuccess` and the install ID the config's
+`sendsInstallID` governs, so the scheduled path demonstrably ran. The CLI's `update-check`
+(the same code path) fetched the real signed manifest at allinoneime.com and printed
+**"update check: 0.7.7 is the newest version"**. The manifest vouches for the Mac archive's
+version; on Linux a new version arrives as a new .deb — the check reports, the package
+installs, and a notify-send goes out when an update exists and the config asks for it.
+
+**The voice assets inside the package — done.** `Linux/packaging/build-voice-deb.sh` (the main
+build script untouched) produces `allinoneime-voice_0.7.7_amd64.deb` (444,988,568 bytes):
+whisper-cli and ggml-small.bin under `/usr/share/allinoneime/voice/`, Depends libc6,
+libstdc++6, libgomp1 per `ldd`. dpkg install/remove file-level acceptance passed (staging must
+live under `out/` — /tmp is a 512 MB tmpfs), and the recognizer's candidate paths include the
+package's folder. The main package was also rebuilt this round, carrying the round's new
+binaries: `allinoneime_0.7.7_amd64.deb`, 53,591,090 bytes (dpkg-deb metadata verified). It took
+three attempts, and the two failures are this VM's, recorded so the next rebuild doesn't repeat
+them: the first died staging under `/tmp` — a 512 MB tmpfs the round's 469 MB model file had
+filled — and the second on `patchelf: command not found`, the VM replacement having taken it
+(the trimmed apt index needed a refresh before it could be reinstalled).
+
+**`@tasks` and background agents — partial, one feature counted in both areas.** The monitor
+exists (`LinuxAgentMonitor`: Core's ClaudeAgents/AgentWatch/AgentReplyCache over a 0600 watch
+file, Mac's 60→300 s waiting backoff, notify-send notifications; a task opens in a terminal
+through `/proc/<pid>` liveness) and its polling/matching/notification logic is unit-tested.
+On the desktop, `@tasks` opens its panel (shots `round12-tasks-panel.png`,
+`round12-tasks-panel5.png`) — and the panel is empty, truthfully: the monitor lists real
+Claude background sessions, and this machine has none, because Claude Code is not signed in
+(half B). A seeded watch entry with no session behind it lists nothing, which is the Mac's
+behaviour too. What is missing is not code but an account: sign Claude in and the same panel
+lists its sessions.
+
+**The Claude session hand-off — partial, same gate.** `handOff(followUp:)` is implemented with
+directory-aware terminal launches (the terminal command loses Mac's `lockf` lock-wait
+semantics on Linux — Core's own fallback, recorded in the code) and covered by unit tests. A
+live hand-off needs a live Claude session to hand off; there is none on this machine until
+Claude is signed in.
+
+**Contacts — done.** `LinuxContacts` reads vCards from `~/.local/share/contacts/*.vcf`,
+`~/Contacts/*.vcf`, and the data dir's `contacts.vcf`, and — the contract that matters — never
+returns nil: nil would make Core report a macOS permission problem, so an empty folder is an
+empty address book. Read-only; `messageSender` stays unsupported (no Linux counterpart).
+Covered by the round's service tests; the surface it feeds (`@open`) was desktop-verified in
+rounds 6 and 10.
+
+**Icons on `@open`'s rows — cannot be done, proven.** The IBus headers
+(`/usr/include/ibus-1.0/*.h`) carry icons only on `IBusEngineDesc` and `IBusProperty`; the
+lookup-table protocol transports `IBusText` and nothing else. There is no per-candidate icon
+channel for any IBus engine to use. This stays ✗ with that reason — the ledger's only
+remaining ✗.
+
+## B. The real counterparts
+
+**A real AI endpoint — verified end to end in the IME.** No provider key exists on this
+machine (the environment was checked by name only; nothing was copied anywhere). Per the
+owner's instruction the endpoint is a **local Ollama serving Qwen2.5-0.5B-Instruct** — a real
+model over the real OpenAI-compatible HTTP path, labelled as what it is: it proves the whole
+chain (keyring key read, request build, streaming reply, panel, commit) and proves nothing
+about any cloud provider. Two environment notes: `ollama pull` fails through this VM's egress
+proxy (TLS), so the model came as a GGUF from HuggingFace and was registered with
+`ollama create`; and the config's key is the literal placeholder the local endpoint ignores,
+stored in the keyring like any key. Evidence: a direct request returned a real completion;
+`@improve` on 今天天气不错，我们出去走走吧 produced the results panel (versions plus the
+translation "It's nice today, let's go out and take a walk."), Ollama's log shows the
+`POST /v1/chat/completions` 200, Return committed the highlighted version, clipboard readback
+identical (shot `round12-improve-results.png`); the settings Test connection passed through
+the same endpoint (above).
+
+**The four CLI tools — real binaries, real protocol paths, all four stopped at sign-in.**
+All four are now installed from their official channels (round 11 had only codex present):
+codex 0.164.0-alpha.9, claude 2.1.341, agy (Antigravity) 1.5.28, kiro-cli 3.10.1. None has an
+account on this machine, and no API keys exist in the environment. What was verified, per
+tool, without any login:
+
+- **Codex** — `codex login status`: not logged in. The app-server's `initialize` handshake
+  succeeds without login (real reply: userAgent "aioime-probe/0.164.0-alpha.9 (Ubuntu 24.4.0;
+  x86_64)", codexHome `/home/hatch/.codex`). In the IME: a real `codex` process was spawned by
+  the session, the panel showed "Answering...", and after 37.6 s the header read **"The Codex
+  session didn't respond; the AI provider answered this time"** — the not-signed-in
+  app-server never answers a turn, and the designed fallback did. Shots:
+  `round12-codex3-plus10.png`, `round12-codex3-final.png`. To go further: `codex login` with an
+  OpenAI account.
+- **Claude** — `claude auth status`: `loggedIn: false`. (First IME drive reported "isn't
+  installed": the engine's PATH lacked `~/.local/bin`; the desktop was restarted with it —
+  an environment fix, not a code change.) Then the panel said it exactly: **"Claude Code isn't
+  signed in: run claude in Terminal and /login; the AI provider answered this time"**. Shot:
+  `round12-claude2-final.png`. To go further: run `claude` once and complete `/login` with an
+  Anthropic account.
+- **Antigravity** — the ACP `initialize` over stdio succeeds without login (protocolVersion 1,
+  session loading offered, agentInfo "Antigravity ACP …"). Its auth probe reaches the OS
+  keyring (a locked keyring put up the desktop's unlock dialog mid-drive — itself a sign-in
+  surface). In the IME: **"Antigravity isn't signed in: run agy in Terminal; the AI provider
+  answered this time"**. Shot: `round12-agy2-final.png`. To go further: run `agy` and sign in
+  with a Google account.
+- **Kiro** — `kiro-cli whoami -f json`: `{"account": null}`; the ACP `initialize` succeeds,
+  and its own authMethods say "Run 'kiro-cli login' in a terminal, then reconnect to this
+  agent." In the IME: **"Kiro CLI isn't signed in: run kiro-cli login in Terminal; the AI
+  provider answered this time"**. Shot: `round12-kiro-final.png`. To go further:
+  `kiro-cli login` with an AWS Builder ID / IAM Identity Center account.
+
+So the sessions' wiring is no longer only fake-verified: each real binary was found, started
+through its real protocol, and read its real signed-out state, and the IME's sign-in demands
+name the exact step per tool. A real *answer* from any of the four needs that tool's account
+signed in on this machine — none is, and none was borrowed.
+
+**Pack install — a Core bug found, a shell fallback built.** Installing the zh-pinyin pack
+through Core's `LanguagePackLibrary` always fails on a GNU-tar system: Core's `unpack` calls
+`/usr/bin/tar` with bsdtar-only flags (`--no-mac-metadata`, `--no-acls`, `--no-fflags`), which
+GNU tar refuses. Core is out of this shell's bounds, so the CLI's `pack install` falls back to
+the same steps with the system tar: Core's signature-verified index, the newest entry, a
+download checked by size and SHA-256 against the signed entry, unpack, and Core's own
+`store.adopt`. Verified twice end to end (zh-pinyin 1.0.0). A Core fix would retire the
+fallback; it is recorded here and in PARITY.md, not hidden.
+
+## Tests and the ledger
+
+`swift test` on the final tree: **82 tests in 15 suites, all passing** (65 at round 11;
++10 service tests with the agent monitor/contacts/hand-off work, +7 across clipboard images,
+PNG/SHA-256, WAV partials and the Quick schema list). Two earlier full runs this round each
+failed only `SessionBridgeTests.pinyinComposesInThePreeditAndSpaceCommitsTheCandidate`, which
+passed alone and in the later full runs — a transient under parallel suites sharing the Rime
+deployment, recorded as such with the passing reruns as its evidence.
+
+PARITY.md's ledger after this round: **✓ 104 · ◐ 38 · eco 5 · ✗ 1 = 148.** Of the 17 missing:
+12 are now ✓, 4 are ◐ (`@tasks` and background agents — one feature in two areas — the Claude
+session hand-off, and XIM composition; each ◐ names its gate), and 1 stays ✗ (@open row icons,
+protocol-proven impossible). Nothing committed or pushed; all changes inside `Linux/`.

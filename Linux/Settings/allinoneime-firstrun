@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""AllInOneIME's first-run window on Linux: the Mac's four steps, in this desktop's terms.
+
+1. Add the input source — AllInOneIME in the desktop's input sources, so a field can type with it.
+2. The keyring — the Secret Service the API keys are kept in (the Mac's step is its permissions;
+   here the counterpart is that a keyring is running and answers).
+3. Connect an AI — a button into the settings' AI page.
+4. Try typing — a field to type in, with the words the Mac's step uses.
+
+Shown once, by the settings window the first time it opens (the flag file below says it ran);
+the settings' About page opens it again. Finishing (or closing) writes the flag. The window keeps
+nothing else: the keyring step asks `secret-tool` to keep and read back a throwaway value, and
+takes it out again.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+import uuid
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+def _is_chinese():
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name) or ""
+        if value:
+            return value.lower().startswith("zh")
+    return False
+
+
+def tr(zh, en):
+    """Interface text in the user's language, as the shell's `tr()` writes it:
+    Simplified Chinese where the locale is Chinese, English otherwise. (The
+    other catalog languages are the settings window's table's; this window
+    carries the two the shell's own strings are written in.)"""
+    return zh if _is_chinese() else en
+
+
+FLAG = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "allinoneime", "firstrun-done")
+
+
+def flag_done():
+    """Remember the window ran. A failure here (a read-only config folder) is said on
+    stderr and never prevents the window from closing."""
+    try:
+        os.makedirs(os.path.dirname(FLAG), mode=0o700, exist_ok=True)
+        # O_NOFOLLOW at 0600: a symlink standing at the flag's name is refused,
+        # never followed and truncated.
+        fd = os.open(FLAG, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("done\n")
+    except OSError as error:
+        print("allinoneime-firstrun: couldn't write the done flag: " + str(error),
+              file=sys.stderr)
+
+
+def keyring_works():
+    """The Secret Service answers: a probe value kept, read back the same, and removed.
+    The probe is this run's own (a unique account), so it never reads or deletes a value
+    another run — or the user — left, and the removal happens whatever the read did, so
+    no probe is left behind in the keyring. Runs on a thread (`FirstRunWindow`): a
+    keyring that prompts or hangs must not freeze the window's first paint."""
+    account = "probe-" + uuid.uuid4().hex
+    attributes = ["service", "allinoneime-firstrun-probe", "account", account]
+    try:
+        stored = subprocess.run(
+            ["secret-tool", "store", "--label", "AllInOneIME first-run probe"] + attributes,
+            input="probe", capture_output=True, text=True, timeout=10)
+        if stored.returncode != 0:
+            return False
+        out = subprocess.run(["secret-tool", "lookup"] + attributes,
+                             capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() == "probe"
+    except Exception:  # no secret-tool, no keyring: the step says so below
+        return False
+    finally:
+        try:
+            subprocess.run(["secret-tool", "clear"] + attributes,
+                           capture_output=True, timeout=10)
+        except Exception:
+            pass  # nothing more can be done; the probe is uniquely this run's
+
+
+class FirstRunWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title=tr("欢迎使用 AllInOneIME", "Welcome to AllInOneIME"))
+        self.set_default_size(560, 520)
+        self.connect("destroy", self.on_destroy)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        title = Gtk.Label(label=tr("四步就能开始打字", "Four steps and you're typing"), xalign=0)
+        title.get_style_context().add_class("title-2")
+        box.pack_start(title, False, False, 0)
+
+        box.pack_start(self.step(
+            tr("1 · 把 AllInOneIME 加入输入源", "1 · Add AllInOneIME to your input sources"),
+            tr("在 GNOME 设置 → 键盘 → 输入源里添加“中文”→“AllInOneIME”，"
+               "或运行 ibus-setup 在输入法下添加。然后从顶栏的键盘菜单里选它。",
+               "In GNOME Settings → Keyboard → Input Sources, add “Chinese” → “AllInOneIME”, "
+               "or run ibus-setup and add it under Input Method. Then pick it from the "
+               "keyboard menu in the top bar.")), False, False, 0)
+        setup_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        button = Gtk.Button(label=tr("打开 ibus-setup", "Open ibus-setup"))
+        button.connect("clicked", self.open_ibus_setup)
+        setup_row.pack_start(button, False, False, 0)
+        box.pack_start(setup_row, False, False, 0)
+
+        self.keyring_label = Gtk.Label(
+            label=tr("AllInOneIME 把 API 密钥保存在桌面钥匙串（Secret Service）里，"
+                     "从不写进文件。正在检查你的钥匙串…",
+                     "AllInOneIME keeps API keys in the desktop keyring (Secret Service), "
+                     "never in a file. Checking your keyring…"), xalign=0)
+        self.keyring_label.set_line_wrap(True)
+        self.keyring_label.set_margin_top(8)
+        self.keyring_label.set_margin_bottom(8)
+        self.keyring_label.set_margin_start(8)
+        self.keyring_label.set_margin_end(8)
+        keyring_frame = Gtk.Frame(label=tr("2 · 你的钥匙串保存 AI 密钥", "2 · Your keyring keeps the AI keys"))
+        keyring_frame.add(self.keyring_label)
+        box.pack_start(keyring_frame, False, False, 0)
+        threading.Thread(target=self.probe_keyring, daemon=True).start()
+
+        box.pack_start(self.step(
+            tr("3 · 连接 AI（仅 @ 命令需要）", "3 · Connect an AI (only for the @ commands)"),
+            tr("打字本身不需要任何账号。@ 命令（@improve、@question…）会询问 AI "
+               "服务商：带一把密钥（OpenAI、Anthropic、Gemini）或 Bedrock 的 AWS 配置，"
+               "填进设置 → AI。",
+               "Typing needs no account at all. The @ commands (@improve, @question…) ask an AI "
+               "provider: bring a key (OpenAI, Anthropic, Gemini) or an AWS profile for Bedrock, "
+               "and put it in Settings → AI.")), False, False, 0)
+        ai_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ai = Gtk.Button(label=tr("打开设置 → AI", "Open Settings → AI"))
+        ai.connect("clicked", self.open_settings_ai)
+        ai_row.pack_start(ai, False, False, 0)
+        box.pack_start(ai_row, False, False, 0)
+
+        box.pack_start(self.step(
+            tr("4 · 试着打字", "4 · Try typing"),
+            tr("从键盘菜单选 AllInOneIME，点进输入框，打 nihao——候选会随打随现，"
+               "空格选第一个。再打 @ 和命令名，看看 @ 命令。",
+               "Pick AllInOneIME from the keyboard menu, click the field, and type nihao — "
+               "the candidates appear as you type; Space takes the first. Then type @ and a "
+               "command's name to see the @ commands.")), False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_placeholder_text(tr("点这里打 nihao…", "Click here and type nihao…"))
+        box.pack_start(entry, False, False, 0)
+
+        finish = Gtk.Button(label=tr("完成", "Done"))
+        finish.connect("clicked", lambda _b: self.destroy())
+        box.pack_start(finish, False, False, 0)
+
+        self.add(box)
+
+    def probe_keyring(self):
+        works = keyring_works()
+
+        def show():
+            self.keyring_label.set_text(
+                tr("AllInOneIME 把 API 密钥保存在桌面钥匙串（Secret Service）里，"
+                   "从不写进文件。",
+                   "AllInOneIME keeps API keys in the desktop keyring (Secret Service), "
+                   "never in a file. ")
+                + (tr("你的钥匙串刚刚回答了测试值——这一步完成了。",
+                      "Your keyring answered a test value just now — this step is done.")
+                   if works else
+                   tr("没有钥匙串回答：安装 gnome-keyring（和 libsecret-tools）"
+                      "后重新登录，否则密钥无法保存。",
+                      "No keyring answered just now: install gnome-keyring (and "
+                      "libsecret-tools) and log in again, or keys can't be kept.")))
+            return False
+        GLib.idle_add(show)
+
+    def step(self, heading, body):
+        frame = Gtk.Frame(label=heading)
+        label = Gtk.Label(label=body, xalign=0)
+        label.set_line_wrap(True)
+        label.set_margin_top(8)
+        label.set_margin_bottom(8)
+        label.set_margin_start(8)
+        label.set_margin_end(8)
+        frame.add(label)
+        return frame
+
+    def open_ibus_setup(self, _button):
+        try:
+            subprocess.Popen(["ibus-setup"])
+        except Exception as error:
+            print("allinoneime-firstrun: ibus-setup couldn't be started: " + str(error),
+                  file=sys.stderr)
+
+    def open_settings_ai(self, _button):
+        here = os.path.dirname(os.path.realpath(__file__))
+        candidates = [os.path.join(here, "allinoneime-settings"),
+                      "/usr/libexec/allinoneime-settings",
+                      "/usr/local/libexec/allinoneime-settings"]
+        program = next((c for c in candidates
+                        if os.path.isfile(c) and os.access(c, os.X_OK)), None)
+        if program is None:
+            from shutil import which
+            program = which("allinoneime-settings")
+        if program is None:
+            print("allinoneime-firstrun: allinoneime-settings wasn't found", file=sys.stderr)
+            return
+        try:
+            subprocess.Popen([program, "--page", "ai"])
+        except Exception as error:
+            print("allinoneime-firstrun: settings couldn't be started: " + str(error),
+                  file=sys.stderr)
+
+    def on_destroy(self, _window):
+        try:
+            flag_done()
+        finally:
+            Gtk.main_quit()
+
+
+def main():
+    window = FirstRunWindow()
+    window.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

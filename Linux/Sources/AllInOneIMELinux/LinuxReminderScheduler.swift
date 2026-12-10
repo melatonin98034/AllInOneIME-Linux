@@ -6,19 +6,23 @@ import Foundation
 /// two ways, and says which is live:
 ///
 /// - **A systemd user timer per reminder**, where a systemd user manager runs (the usual desktop):
-///   `arm` writes the `.timer`/`.service` pair under `~/.config/systemd/user` and enables the timer;
-///   at the time, systemd runs the service, which is this shell's own fire command
-///   (`allinoneime-config remind-fire <id>`). The files stay if the tool goes: a timer for a reminder
-///   that was deleted fires a command that finds nothing and does nothing.
+///   `arm` writes the `.timer`/`.service` pair under the user's systemd folder
+///   (`$XDG_CONFIG_HOME/systemd/user`, default `~/.config/systemd/user`), then — in order, each
+///   waited for, on a queue of its own — `daemon-reload` and `enable --now`. At the time, systemd
+///   runs the service, which is this shell's own fire command (`allinoneime-config remind-fire
+///   <id>`, found beside this process's own executable, not at a fixed prefix). A fired reminder's
+///   units are disabled and removed, and a sweep takes down units whose reminder is gone.
 /// - **The shell's watcher**, where no user manager answers (a session without systemd, this round's
 ///   test VM): `allinoneime-config reminder-daemon`, autostarted with the session (the install's
 ///   `/etc/xdg/autostart/allinoneime-reminders.desktop`), which reads the store every few seconds and
 ///   fires what is due (`fireDue`). It is a process of the shell's, started by the session — nothing
 ///   fires while no session runs, where the timer's would (at the next login, `Persistent`).
 ///
-/// Firing is the same either way (`fire`): the reminder is marked fired in the store first — so it
-/// never fires twice, whichever way reaches it second — and then its notification is raised. A
-/// reminder with a date but no time arms nothing: it has no moment to fire at.
+/// Firing is the same either way (`fire`): the reminder is claimed in the store first, under the
+/// store's cross-process lock — so the watcher and a timer reaching it together fire it once
+/// between them — and then its notification is raised. The watcher itself is a singleton (a lock
+/// beside the store), however many autostarts ask for it. A reminder with a date but no time arms
+/// nothing: it has no moment to fire at.
 public final class LinuxReminderScheduler: @unchecked Sendable {
     /// The scheduler over the shared store, as `LinuxReminders.add` arms through it.
     public static let shared = LinuxReminderScheduler()
@@ -28,15 +32,17 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     private let systemdAvailable: @Sendable () -> Bool
     private let toolPath: String
     private let notify: @Sendable (String, String) -> Void
+    /// The systemctl calls, in order, each waited for: a `daemon-reload` must have landed before
+    /// the `enable` that names the new unit, and neither may hold the engine's thread.
+    private let systemctlQueue = DispatchQueue(label: "allinoneime.reminder-systemctl", qos: .utility)
 
     /// A scheduler over `store`. The seams (the systemd directory, whether a user manager answers, the
     /// fire command's path, the notification) are a test's to stand in for; the desktop's are the real
     /// ones.
     public init(store: LinuxReminderStore = LinuxReminders.sharedStore,
-                systemdDir: URL = FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent(".config/systemd/user", isDirectory: true),
+                systemdDir: URL = LinuxReminderScheduler.defaultSystemdDir(),
                 systemdAvailable: @escaping @Sendable () -> Bool = { LinuxReminderScheduler.userManagerAnswers() },
-                toolPath: String = "/usr/libexec/allinoneime-config",
+                toolPath: String = LinuxReminderScheduler.defaultToolPath(),
                 notify: @escaping @Sendable (String, String) -> Void = { LinuxDesktopNotification.send(title: $0, body: $1) }) {
         self.store = store
         self.systemdDir = systemdDir
@@ -60,11 +66,54 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
                                               isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    /// The user's systemd folder: `$XDG_CONFIG_HOME/systemd/user` where the session names a
+    /// config home, else `~/.config/systemd/user`.
+    public static func defaultSystemdDir(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        if let config = environment["XDG_CONFIG_HOME"], config.hasPrefix("/") {
+            return URL(fileURLWithPath: config, isDirectory: true)
+                .appendingPathComponent("systemd/user", isDirectory: true)
+        }
+        return home.appendingPathComponent(".config/systemd/user", isDirectory: true)
+    }
+
+    /// The fire command's path: `allinoneime-config` beside this process's own executable (the
+    /// engine and the config tool are installed together, at whatever prefix), falling back to
+    /// the usual libexec only where the executable can't be named.
+    public static func defaultToolPath(executable: String? = nil) -> String {
+        let own = executable
+            ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
+        if let own, own.hasPrefix("/") {
+            return (own as NSString).deletingLastPathComponent + "/allinoneime-config"
+        }
+        return "/usr/libexec/allinoneime-config"
+    }
+
+    /// The watcher daemon's singleton lock, beside the store: the handle to hold for the
+    /// daemon's life, or nil where another watcher already holds it.
+    public func acquireDaemonLock() -> FileHandle? {
+        LinuxPrivateFiles.tryLock(store.fileURL.deletingLastPathComponent()
+            .appendingPathComponent("reminder-daemon.lock"))
+    }
+
     /// Arms `stored`'s alarm: its systemd timer, where a user manager runs; nothing to arm where the
     /// watcher runs (it reads the store itself). Best-effort, as the creation notification is: a failed
     /// write is logged, and the stored reminder stands either way.
     public func arm(_ stored: LinuxReminderStore.Stored) {
         guard stored.hasTime, let date = stored.date else { return }
+        guard Self.isValidID(stored.id) else {
+            log("a reminder with an unusable id wasn't armed")
+            return
+        }
+        // Writing the units is file work and arming is asked on the engine's
+        // thread: the whole arm — write, reload, enable, cleanup — runs in
+        // order on the scheduler's queue, so no key waits for it and two arms
+        // cannot interleave their systemctl calls.
+        systemctlQueue.async { [self] in armOnQueue(stored, date: date) }
+    }
+
+    private func armOnQueue(_ stored: LinuxReminderStore.Stored, date: Double) {
         guard systemdAvailable() else { return }
         do {
             try FileManager.default.createDirectory(at: systemdDir, withIntermediateDirectories: true)
@@ -76,27 +125,94 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
             log("the systemd timer for a reminder couldn't be written: \(error.localizedDescription)")
             return
         }
-        runSystemctl(["daemon-reload"])
-        runSystemctl(["enable", "--now", timerName(for: stored.id)])
+        let timer = timerName(for: stored.id)
+        // In order, each waited for and its answer checked: enabling a unit systemd hasn't
+        // reloaded yet fails, and a failure is logged, not assumed away. The watcher still
+        // covers a reminder whose timer couldn't be enabled (the claim is atomic either way).
+        guard runSystemctlAndWait(["daemon-reload"]) else {
+            log("systemctl daemon-reload failed; a reminder's timer wasn't enabled")
+            return
+        }
+        if !runSystemctlAndWait(["enable", "--now", timer]) {
+            log("systemctl couldn't enable a reminder's timer")
+        }
+        cleanupUnits()
+    }
+
+    /// Units whose reminder is gone or already fired, taken down: the timer disabled, the pair
+    /// removed, systemd reloaded. A unit this shell didn't write (another name) is left alone.
+    public func cleanupUnits() {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: systemdDir.path) else { return }
+        var removed = false
+        for name in names where name.hasPrefix("allinoneime-reminder-") && name.hasSuffix(".timer") {
+            let stem = String(name.dropLast(".timer".count))
+            let id = String(stem.dropFirst("allinoneime-reminder-".count))
+            let stored = store.reminder(id: id)
+            guard stored == nil || stored?.fired != nil else { continue }
+            if systemdAvailable() { _ = runSystemctlAndWait(["disable", "--now", name]) }
+            for suffix in [".timer", ".service"] {
+                try? fm.removeItem(at: systemdDir.appendingPathComponent(stem + suffix))
+            }
+            removed = true
+        }
+        if removed, systemdAvailable() { _ = runSystemctlAndWait(["daemon-reload"]) }
     }
 
     /// The `.service` and `.timer` for one reminder, by file name: the service is the fire command; the
     /// timer fires it at the due time (the session's local time, as the user said it) and, missed while
     /// logged out, at the next login.
+    /// A reminder id as this shell mints it (a UUID). A stored id of any other shape — a
+    /// hand-edited file's `../../x`, a newline, a unit directive — never reaches a file name,
+    /// an `ExecStart` line or a `systemctl` argument.
+    static func isValidID(_ id: String) -> Bool {
+        UUID(uuidString: id) != nil
+    }
+
+    /// The unit-name stem for `id`: the id itself when it is a UUID, else a digest of it, so
+    /// even a corrupt store's id names a harmless unit.
+    static func unitStem(for id: String) -> String {
+        isValidID(id) ? "allinoneime-reminder-\(id)"
+            : "allinoneime-reminder-\(LinuxSHA256.hexDigest(of: Data(id.utf8)).prefix(32))"
+    }
+    /// `text` as one `ExecStart` word, systemd's quoting: double quotes around it, with `\`,
+    /// `"`, `%` (the specifier introducer) and every control character escaped inside — a
+    /// newline left raw would end the line and start a directive of the id's choosing.
+    static func execWord(_ text: String) -> String {
+        var word = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\\": word += "\\\\"
+            case "\"": word += "\\\""
+            case "%": word += "%%"
+            case "\n": word += "\\n"
+            case "\r": word += "\\r"
+            case "\t": word += "\\t"
+            default:
+                if scalar.value < 0x20 || scalar.value == 0x7f {
+                    word += String(format: "\\x%02x", scalar.value)
+                } else {
+                    word.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return word + "\""
+    }
+
     public func unitFiles(for stored: LinuxReminderStore.Stored, due: Date) -> [(name: String, text: String)] {
-        let base = "allinoneime-reminder-\(stored.id)"
+        let base = Self.unitStem(for: stored.id)
         let service = """
             [Unit]
-            Description=AllInOneIME reminder \(stored.id)
+            Description=AllInOneIME reminder
 
             [Service]
             Type=oneshot
-            ExecStart=\(toolPath) remind-fire \(stored.id)
+            ExecStart=\(Self.execWord(toolPath)) remind-fire \(Self.execWord(stored.id))
 
             """
         let timer = """
             [Unit]
-            Description=AllInOneIME reminder \(stored.id)
+            Description=AllInOneIME reminder
 
             [Timer]
             OnCalendar=\(Self.calendarStamp(due))
@@ -110,9 +226,16 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
         return [(base + ".service", service), (base + ".timer", timer)]
     }
 
-    private func timerName(for id: String) -> String { "allinoneime-reminder-\(id).timer" }
+    private func timerName(for id: String) -> String { Self.unitStem(for: id) + ".timer" }
 
     /// `date` as a systemd `OnCalendar` stamp, in the local time the user said the time in.
+    /// It is a wall-clock stamp with no offset, deliberately: systemd reads it in
+    /// the machine's local timezone at fire time, so a timezone change after
+    /// arming moves the absolute moment with the wall clock (the reminder was
+    /// said as a local time), and a stamp inside a DST gap or repeated hour is
+    /// resolved by systemd's calendar rules rather than naming an instant. The
+    /// watcher's path keeps the stored absolute date and fires on that; where
+    /// both run, the atomic claim means whichever reaches it first fires it.
     static func calendarStamp(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -121,23 +244,39 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
         return formatter.string(from: date)
     }
 
-    private func runSystemctl(_ arguments: [String]) {
-        guard let tool = CommandRunner.resolve("systemctl", path: LinuxShellEnvironment.path) else { return }
-        let launcher = Platform.current.processes
-        guard launcher.canLaunch else { return }
-        let spec = LaunchSpec(executable: tool, arguments: ["--user"] + arguments,
-                              standardInput: .null, standardOutput: .null, standardError: .null)
-        _ = try? launcher.launch(spec)
+    /// One `systemctl --user` call, waited for (bounded) on the caller's thread — the
+    /// scheduler's own queue, or a cleanup — with its exit status as the answer.
+    @discardableResult
+    func runSystemctlAndWait(_ arguments: [String], timeout: TimeInterval = 15) -> Bool {
+        guard let tool = CommandRunner.resolve("systemctl", path: LinuxShellEnvironment.path) else {
+            return false
+        }
+        do {
+            let result = try ProcessOutput.run(tool, ["--user"] + arguments,
+                                               environment: LinuxShellEnvironment.current(with: []),
+                                               directory: nil, timeout: timeout)
+            return result.status == 0
+        } catch {
+            return false
+        }
     }
 
     /// Fires the alarm for `id`: marked fired in the store first (so it never fires twice), then the
-    /// notification. False when there is no such reminder, it had no time, or it had fired already —
-    /// the fire command's answer, and the watcher's per reminder.
+    /// notification. The order is the trade: a crash between the mark and the
+    /// notification loses that one notification, where notifying first could
+    /// repeat it on every watcher pass until a mark landed. Never-twice wins;
+    /// the reminder itself stays in the store either way. False when there is
+    /// no such reminder, it had no time, or it had fired already — the fire
+    /// command's answer, and the watcher's per reminder.
     @discardableResult
     public func fire(id: String, now: Date = Date()) -> Bool {
         guard let stored = store.reminder(id: id), stored.fired == nil, stored.hasTime else { return false }
         guard store.markFired(id: id, at: now) else { return false }
-        notify("AllInOneIME", stored.title)
+        // Generic words only: the reminder's title would travel in notify-send's argv.
+        notify("AllInOneIME", tr("提醒时间到了", "Reminder due"))
+        // Its timer has done its work: taken down off this thread, so no unit outlives its
+        // reminder (and a Persistent timer can't fire it again at the next login).
+        systemctlQueue.async { [self] in cleanupUnits() }
         return true
     }
 

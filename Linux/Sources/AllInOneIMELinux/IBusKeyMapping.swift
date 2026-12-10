@@ -19,6 +19,10 @@ public enum IBusKeyMapping {
     public static let superMask: UInt32 = 1 << 26
     public static let metaMask: UInt32 = 1 << 28
     public static let releaseMask: UInt32 = 1 << 30
+    /// AltGr's level (X11 Mod5): not a core modifier — the key it levels types its third-level
+    /// character, which the C side already read, and mapping the level to Option would make every
+    /// AltGr chord an Option shortcut and a tap of AltGr the action key.
+    public static let mod5Mask: UInt32 = 1 << 7
 
     /// The core's modifiers in a state mask. The mask says nothing of sides; a modifier key's own event does
     /// (`modifierKey`).
@@ -33,25 +37,46 @@ public enum IBusKeyMapping {
     }
 
     /// The key a keyval names, where it isn't one that types text: nil for those (they are `.character`, or `.space`).
+    /// The keypad's navigation keys (NumLock off) are the keys they sit on, as the Mac's keypad keys are
+    /// told apart by usage and act as their navigation names.
     public static func specialKey(of keyval: UInt32) -> Key? {
         switch keyval {
         case 0xFF0D: return .enter
         case 0xFF8D: return .keypadEnter
-        case 0xFF09, 0xFE20: return .tab
+        case 0xFF09, 0xFE20, 0xFF89: return .tab          // Tab, ISO_Left_Tab, KP_Tab
         case 0xFF08: return .backspace
-        case 0xFFFF: return .forwardDelete
+        case 0xFFFF, 0xFF9F: return .forwardDelete        // Delete, KP_Delete
         case 0xFF1B: return .escape
-        case 0xFF51: return .arrow(.left)
-        case 0xFF52: return .arrow(.up)
-        case 0xFF53: return .arrow(.right)
-        case 0xFF54: return .arrow(.down)
-        case 0xFF50: return .home
-        case 0xFF57: return .end
-        case 0xFF55: return .pageUp
-        case 0xFF56: return .pageDown
-        case 0xFF63: return .insert
+        case 0xFF51, 0xFF96: return .arrow(.left)         // Left, KP_Left
+        case 0xFF52, 0xFF97: return .arrow(.up)           // Up, KP_Up
+        case 0xFF53, 0xFF98: return .arrow(.right)        // Right, KP_Right
+        case 0xFF54, 0xFF99: return .arrow(.down)         // Down, KP_Down
+        case 0xFF50, 0xFF95: return .home                 // Home, KP_Home
+        case 0xFF57, 0xFF9C: return .end                  // End, KP_End
+        case 0xFF55, 0xFF9A: return .pageUp               // Prior, KP_Prior
+        case 0xFF56, 0xFF9B: return .pageDown             // Next, KP_Next
+        case 0xFF63, 0xFF9E: return .insert               // Insert, KP_Insert
+        case 0xFF91...0xFF94: return .f(Int(keyval - 0xFF91) + 1)  // KP_F1–KP_F4
         case 0xFFBE...0xFFD5: return .f(Int(keyval - 0xFFBE) + 1)
         default: return nil
+        }
+    }
+
+    /// Whether a keyval is a dead key (`dead_acute` and its kin, and the compose key `Multi_key`):
+    /// it types nothing itself and starts the client's compose sequence, which is the client's to
+    /// finish — the bridge leaves it to the application instead of swallowing it as an empty
+    /// character, so `dead_acute` then `e` still makes `é` where the client composes.
+    public static func isDeadKey(_ keyval: UInt32) -> Bool {
+        (0xFE50...0xFE6F).contains(keyval) || (0xFE80...0xFE8C).contains(keyval) || keyval == 0xFF20
+    }
+
+    /// Whether a keyval is AltGr (`ISO_Level3_Shift` and its latch/lock, `Mode_switch`, the level-5
+    /// shifts): a level shift, not a core modifier (see `mod5Mask`). The bridge leaves it to the
+    /// application; the character it levels arrives with its own key, already levelled.
+    public static func isAltGr(_ keyval: UInt32) -> Bool {
+        switch keyval {
+        case 0xFE03, 0xFE04, 0xFE05, 0xFE11, 0xFE12, 0xFE13, 0xFF7E: return true
+        default: return false
         }
     }
 
@@ -64,8 +89,8 @@ public enum IBusKeyMapping {
         case 0xFFE4: return .modifier(.control, .right)
         case 0xFFE9: return .modifier(.option, .left)
         case 0xFFEA: return .modifier(.option, .right)
-        case 0xFFEB: return .modifier(.command, .left)
-        case 0xFFEC: return .modifier(.command, .right)
+        case 0xFFEB, 0xFFE7, 0xFFED: return .modifier(.command, .left)   // Super, Meta, Hyper
+        case 0xFFEC, 0xFFE8, 0xFFEE: return .modifier(.command, .right)
         case 0xFFE5: return .capsLock
         default: return nil
         }
@@ -110,11 +135,31 @@ public enum IBusKeyMapping {
         case 0xFFE3: return 224
         case 0xFFE1: return 225
         case 0xFFE9: return 226
-        case 0xFFEB: return 227
+        case 0xFFEB, 0xFFE7, 0xFFED: return 227
         case 0xFFE4: return 228
         case 0xFFE2: return 229
         case 0xFFEA: return 230
-        case 0xFFEC: return 231
+        case 0xFFEC, 0xFFE8, 0xFFEE: return 231
+        // The keypad (HID page 7, 84–99): a navigation name and the digit on the same key share
+        // the usage, as they share the key.
+        case 0xFFAF: return 84                                      // KP_Divide
+        case 0xFFAA: return 85                                      // KP_Multiply
+        case 0xFFAD: return 86                                      // KP_Subtract
+        case 0xFFAB: return 87                                      // KP_Add
+        case 0xFFB1, 0xFF9C: return 89                              // KP_1, KP_End
+        case 0xFFB2, 0xFF99: return 90                              // KP_2, KP_Down
+        case 0xFFB3, 0xFF9B: return 91                              // KP_3, KP_Next
+        case 0xFFB4, 0xFF96: return 92                              // KP_4, KP_Left
+        case 0xFFB5, 0xFF9D: return 93                              // KP_5, KP_Begin
+        case 0xFFB6, 0xFF98: return 94                              // KP_6, KP_Right
+        case 0xFFB7, 0xFF95: return 95                              // KP_7, KP_Home
+        case 0xFFB8, 0xFF97: return 96                              // KP_8, KP_Up
+        case 0xFFB9, 0xFF9A: return 97                              // KP_9, KP_Prior
+        case 0xFFB0, 0xFF9E: return 98                              // KP_0, KP_Insert
+        case 0xFFAE, 0xFF9F: return 99                              // KP_Decimal, KP_Delete
+        case 0xFFBD: return 103                                     // KP_Equal
+        case 0xFF80: return 44                                      // KP_Space, the space bar's usage
+        case 0xFF89: return 43                                      // KP_Tab
         default: return 0
         }
     }
@@ -124,9 +169,22 @@ public enum IBusKeyMapping {
     private static func characters(of keyval: UInt32, typed: String) -> String {
         switch keyval {
         case 0xFF0D, 0xFF8D: return "\r"
-        case 0xFF09, 0xFE20: return "\t"
+        case 0xFF09, 0xFE20, 0xFF89: return "\t"
         case 0xFF08: return "\u{7F}"
         case 0xFF1B: return "\u{1B}"
+        case 0xFF80: return " "                                     // KP_Space
+        // The keypad's digits and operators type themselves. The C side's reading is taken where
+        // it has one (a layout's decimal separator is its own); where it has none — not every
+        // stack's `ibus_keyval_to_unicode` knows the keypad — the key's own character stands, so
+        // a keypad digit is never an empty character the session swallows.
+        case 0xFFB0...0xFFB9: return typed.isEmpty ? String(keyval - 0xFFB0) : typed
+        case 0xFFAA: return typed.isEmpty ? "*" : typed             // KP_Multiply
+        case 0xFFAB: return typed.isEmpty ? "+" : typed             // KP_Add
+        case 0xFFAC: return typed.isEmpty ? "," : typed             // KP_Separator
+        case 0xFFAD: return typed.isEmpty ? "-" : typed             // KP_Subtract
+        case 0xFFAE: return typed.isEmpty ? "." : typed             // KP_Decimal
+        case 0xFFAF: return typed.isEmpty ? "/" : typed             // KP_Divide
+        case 0xFFBD: return typed.isEmpty ? "=" : typed             // KP_Equal
         default: return typed
         }
     }
@@ -136,7 +194,8 @@ public enum IBusKeyMapping {
     /// key and the usage, as it does on the Mac.
     public static func keyEvent(keyval: UInt32, keycode: UInt32, state: UInt32, characters typed: String) -> KeyEvent {
         _ = keycode
-        let key = modifierKey(of: keyval) ?? specialKey(of: keyval) ?? (keyval == 0x20 ? .space : .character)
+        let key = modifierKey(of: keyval) ?? specialKey(of: keyval)
+            ?? (keyval == 0x20 || keyval == 0xFF80 ? .space : .character)
         let text = characters(of: keyval, typed: typed)
         return KeyEvent(key: key, usage: usage(of: keyval), characters: text,
                         modifiers: modifiers(of: state))

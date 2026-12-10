@@ -1,13 +1,25 @@
 import AllInOneIMECore
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// Opening the settings window from the engine (`SessionOutput.openSettings`, `@settings`): the
 /// window is its own program (`allinoneime-settings`, installed beside the engine), started
 /// detached — the engine never waits for it. The place the session names maps to the window's
 /// page: the week's stats to its Week page, `@translate`'s languages to its AI page; no place
 /// opens it where it last was, as the Mac's does.
+///
+/// One window at a time: a second ask while one is running brings no second copy (the window
+/// holds no state worth two of, and two saves racing one config file is how a setting is
+/// lost). The running child is remembered and reaped by a watcher thread; asking again after
+/// it closed starts a fresh one. A start that fails is reported (the return, and the log),
+/// never swallowed.
 public enum LinuxSettingsWindow {
-    public static func open(_ place: SettingsPlace?) {
+    private static let runningBox = LockedBox<[String: Process]>([:])
+
+    @discardableResult
+    public static func open(_ place: SettingsPlace?) -> Bool {
         let page: String?
         switch place {
         case .weekStats: page = "week"
@@ -16,33 +28,83 @@ public enum LinuxSettingsWindow {
         }
         var arguments: [String] = []
         if let page { arguments = ["--page", page] }
-        spawn(arguments: arguments)
+        return spawn(arguments: arguments)
     }
 
     /// The first-run window (`allinoneime-firstrun`, beside the settings program): the Mac's four
     /// steps — add the input source, permissions, connect an AI, try typing. Shown by the settings
     /// window the first time it opens, and from its About page after.
-    public static func openFirstRun() {
+    @discardableResult
+    public static func openFirstRun() -> Bool {
         spawn(program: "allinoneime-firstrun", arguments: [])
     }
 
-    private static func spawn(program: String = "allinoneime-settings", arguments: [String]) {
+    @discardableResult
+    private static func spawn(program: String = "allinoneime-settings", arguments: [String]) -> Bool {
+        // Already running: the ask is answered by the window that's open. (A different page
+        // can't be asked of it — it has no channel to hear one — so the window as it stands
+        // is what the user gets, rather than a second window racing it.)
+        if let running = runningBox.withLock({ $0[program] }), running.isRunning {
+            return true
+        }
+        guard let path = programPath(program) else {
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: \(program) wasn't found beside the engine or in /usr/libexec\n".utf8))
+            return false
+        }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: programPath(program))
+        process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try? process.run()
-        // Not waited for: the window lives its own life, and a shell never blocks the session's
-        // thread on a process (the core's rule for shells too).
+        do {
+            try process.run()
+        } catch {
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: \(program) couldn't be started: \(error.localizedDescription)\n".utf8))
+            return false
+        }
+        runningBox.withLock { $0[program] = process }
+        // Reaped off the caller's thread, so the child never lingers as a zombie and the
+        // next ask can tell a closed window from an open one.
+        DispatchQueue.global(qos: .utility).async {
+            process.waitUntilExit()
+            runningBox.withLock { if $0[program] === process { $0[program] = nil } }
+        }
+        return true
     }
 
-    /// Beside this process (the install puts the three programs together in /usr/libexec), else
-    /// the installed place by name.
-    private static func programPath(_ program: String) -> String {
-        let beside = URL(fileURLWithPath: "/proc/self/exe").deletingLastPathComponent()
-            .appendingPathComponent(program)
-        if FileManager.default.isExecutableFile(atPath: beside.path) { return beside.path }
-        return "/usr/libexec/\(program)"
+    /// Where `program` is: beside this process first — `/proc/self/exe` resolved through its
+    /// symlinks (the engine is commonly reached through one, and the unresolved path's folder
+    /// is the link's, not the install's, which is how this used to fall through to
+    /// `/usr/libexec` always) — then `/usr/libexec`, then the PATH. Nil where none holds an
+    /// executable of that name.
+    static func programPath(_ program: String,
+                            executablePath: String? = resolvedSelfPath(),
+                            environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        var candidates: [String] = []
+        if let executablePath {
+            candidates.append((executablePath as NSString).deletingLastPathComponent + "/" + program)
+        }
+        candidates.append("/usr/libexec/" + program)
+        candidates.append("/usr/local/libexec/" + program)
+        for folder in (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        where folder.hasPrefix("/") {
+            candidates.append(folder + "/" + program)
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// This process's executable with symlinks resolved (`/proc/self/exe` read as a link,
+    /// then canonicalized), or nil where it can't be read.
+    static func resolvedSelfPath() -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let count = readlink("/proc/self/exe", &buffer, buffer.count - 1)
+        guard count > 0 else { return nil }
+        let path = String(cString: buffer)
+        // A deleted-but-running binary reads back with " (deleted)" appended; its folder is
+        // still where its siblings were installed.
+        let cleaned = path.hasSuffix(" (deleted)") ? String(path.dropLast(" (deleted)".count)) : path
+        return (cleaned as NSString).resolvingSymlinksInPath
     }
 }
