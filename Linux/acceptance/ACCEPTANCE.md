@@ -1,0 +1,1300 @@
+# AllInOneIME Linux — first real-desktop typing acceptance
+
+Date: 2026-12-08 21:02–21:13 PT. Machine: this VM (Ubuntu 24.04.5 LTS, 4 CPU,
+7.8 GiB RAM, 7.0 GiB free disk). Repo: `/home/hatch/workspace/allinoneime-linux-port/`
+(public MicroZ-LLC/AllInOneIME, commit 77e7edb). Swift 6.4.1 at
+`~/swift-toolchain-6.4/`. No commit, no push, no change to Core or librime.
+Engine under test: the existing `StandInEngine` (3-word dictionary:
+`nihao` -> 你好/拟好, `wo` -> 我/窝, `jintian` -> 今天/金天).
+
+**Verdict: NOT PASSED.** The desktop environment works and the engine
+registers, spawns and takes keys — but no preedit and no candidate window ever
+appeared, no Chinese character was ever committed, and the engine process
+segfaulted three times (see `CRASH-LOG.md`). Details below.
+
+## 1. Desktop environment (works)
+
+Minimal stack, deliberately no GNOME/KDE (a full desktop would cost hundreds of
+MiB more RAM and disk on this 7.8 GiB VM; this stack runs in ~200 MiB):
+
+| piece | package / command | notes |
+| --- | --- | --- |
+| X server | `Xvfb` (already installed) | `Xvfb :99 -screen 0 1280x800x24 -ac` |
+| window manager | `openbox` 3.6.1 | `apt install --no-install-recommends openbox` |
+| editor | `mousepad` 0.6.1 (GTK3) | light; GTK3 was already present |
+| screenshots | `scrot` 1.10 | `DISPLAY=:99 scrot file.png` |
+| synthetic keys | `xdotool` 1:3.20160805.1-5build1 | `xdotool type --delay 180 …`, `xdotool key …` |
+| clipboard readback | `xclip` 0.13-3 | `xclip -o -selection clipboard` after Ctrl+A/Ctrl+C |
+| misc | `x11-apps` (xclock, xev), `dbus-x11` (`dbus-launch`) | |
+| IBus GTK3 IM module | **`ibus-gtk3` 1.5.29-2** | **missing at first — see §4.1** |
+
+Install (one command, `apt-get update` first; the nodesource repo 403s behind
+this VM's proxy and is ignored, the Ubuntu archive works):
+
+```sh
+sudo apt-get install -y --no-install-recommends openbox mousepad scrot xdotool \
+  x11-apps dbus-x11 xclip ibus-gtk3
+```
+
+CJK fonts were already present (`fonts-noto-cjk`, Noto Serif CJK).
+
+Startup order (scripted in `start-desktop.sh` in this directory; it writes
+`session.env`, which every later shell must `source`):
+
+1. `Xvfb :99 -screen 0 1280x800x24 -ac`
+2. `eval "$(dbus-launch --sh-syntax)"` (a session bus; `dbus-run-session`
+   would also do, but a plain `dbus-launch` keeps the address in a file)
+3. `export GTK_IM_MODULE=ibus QT_IM_MODULE=ibus XMODIFIERS=@im=ibus`
+4. `openbox`
+5. `ibus-daemon --daemonize --xim --panel=/usr/libexec/ibus-ui-gtk3`
+   (see §4.2 — the non-daemonized form dies when its parent shell exits)
+6. `ibus engine allinoneime`
+7. `mousepad`
+
+Build/install of the engine (unchanged sources, rebuilt to confirm fresh):
+
+```sh
+export PATH=$HOME/swift-toolchain-6.4/usr/bin:$PATH
+make -C Linux/IBus            # swift build + C link, both clean
+sudo make -C Linux/IBus install   # /usr/libexec/allinoneime-ibus,
+                                  # /usr/share/ibus/component/allinoneime.xml,
+                                  # resource bundle beside the binary
+```
+
+## 2. What was verified working
+
+- `ibus list-engine` lists `allinoneime - AllInOneIME`; `ibus engine
+  allinoneime` sets it; `ibus engine` reports it.
+- On mousepad focus the daemon spawns `/usr/libexec/allinoneime-ibus --ibus`
+  (seen in `ps`), and `ibus-ui-gtk3` (the panel) is running.
+- Letter keys reach the engine: with a live engine, typing `n` / `ni` leaves
+  the document buffer unmodified (title bar shows no `*`, clipboard empty) —
+  the keys are consumed, not passed through as plain text.
+- A bare focus change between two live windows (mousepad -> xclock, no
+  composition) does NOT crash the engine.
+
+## 3. Acceptance steps and results
+
+| # | step | expected | observed | result |
+| --- | --- | --- | --- | --- |
+| 1 | type `nihao` in mousepad | preedit `nihao` (underlined) + candidate window with 你好 / 拟好 | no preedit, no candidate window; keys consumed (buffer unmodified) | **FAIL** |
+| 2 | Space | commit 你好 | (never reached — no composition visible; in the run where the engine had died by then, Space produced plain `hiona `) | **FAIL** |
+| 3 | type `wo` + `2` | commit 窝 (2nd candidate) | not reached | — |
+| 4 | type `jintian`, Backspace ×2, Esc | input shortens, then Esc clears composition, nothing committed | not reached | — |
+| 5 | switch to English (engine switch) | plain ASCII typing | not reached (no in-engine toggle exists — see §4.4) | — |
+| 6 | focus change mid-composition | composition cancelled cleanly, engine stays up | **engine segfaults** (crash 2) | **FAIL** |
+| 7 | close/kill the focused app | engine survives | **engine segfaults** (crash 1) | **FAIL** |
+
+Screenshots (`shots/` in this directory): `01` desktop+mousepad;
+`02`/`04`/`06`/`07` `nihao` typed with no preedit/candidates;
+`08` the `hiona ` aftermath; `10` `nahio`; `12` `ni` composing (empty field);
+`14` `n` with a fresh engine (empty field). Clipboard readbacks:
+`hiona ` and `nahio` after the crashes.
+
+## 4. Problems found
+
+### 4.1 `ibus-gtk3` was not installed — keys bypassed IBus entirely (environment, fixed)
+
+The base `ibus` package does not ship the GTK3 IM module: there was no
+`im-ibus.so` in `/usr/lib/x86_64-linux-gnu/gtk-3.0/3.0.0/immodules/`.
+With `GTK_IM_MODULE=ibus` set but the module absent, GTK silently fell back
+to its simple IM module and every key went straight into the document as plain
+text (`nihao` appeared literally, document marked modified). Installing
+`ibus-gtk3` fixed the module lookup (`im-ibus.so` present, in the immodules
+cache). **Lesson for the real install: the Linux package must depend on
+`ibus-gtk3` (and `ibus-gtk` for GTK2 apps), not just `ibus`.**
+
+### 4.2 Non-daemonized `ibus-daemon` exits when its parent shell exits (environment, worked around)
+
+`ibus-daemon` without `--daemonize` watches its parent process and logs
+`The parent process died.` ~3 s after the launching shell exits, then quits.
+That killed the daemon twice during setup (each `exec` call's shell exiting).
+Fix: run it daemonized — `ibus-daemon --daemonize …` — which survives, or keep
+it under a long-lived parent. `start-desktop.sh` now uses `--daemonize`.
+(Daemonized `--verbose` output goes nowhere, so crash evidence was captured
+by running one foreground daemon under a persistent shell instead.)
+
+### 4.3 Engine segfaults in `cb_candidates` on reset / focus-out (PRODUCT BUG — the blocker)
+
+Three identical SIGSEGV dumps (full stacks in `CRASH-LOG.md`): fault in
+`ibus_lookup_table_clear(engine->table)` inside `cb_candidates`
+(`Linux/IBus/engine.c`), reached from `CBridgeClient.updateCandidates`
+(`IBusBridgeC.swift:73`) <- `SessionBridge.showPanel` (`SessionBridge.swift:213`)
+<- `SessionBridge.apply` <- `SessionBridge.reset()` (`:79`, crashes 2 and 3)
+or `SessionBridge.focusOut()` (`:63`, crash 1). Trigger: the session answers a
+blur/cancel with a panel update while a composition is active and the engine is
+being reset or its client has died. Bare focus-out with no composition does not
+crash. After the crash the daemon reports `No engine is set`, and later
+keystrokes land in the document directly and out of order (`hiona `, `nahio`).
+
+This is in the Linux shell's IBus glue (`IBus/engine.c`,
+`Sources/AllInOneIMELinux/IBusBridgeC.swift`, `SessionBridge.swift`) — not in
+Core and not in librime. The headless smoke tests never drive focus-out/reset
+against a live IBus engine, which is why it was not caught. Per repo rule 20
+this is a reproduced bug: it needs a fix in the shell (guard the candidate
+update against a torn-down engine / a NULL lookup table) plus a regression
+reproduction, verified by this same desktop run passing. No code was changed
+here.
+
+### 4.4 No preedit / candidate window ever appeared, even with a live engine (unresolved — possibly the same bug, possibly a second one)
+
+With a fresh, live engine, typing `n` / `ni` consumed the keys but showed
+nothing: no underlined preedit in the field, no lookup-table window from the
+panel. The headless smoke tests assert the bridge emits preedit + candidates,
+so the bridge side should produce them; whether the C callbacks' updates reach
+the client was not established (a `dbus-monitor` capture of the IBus traffic
+was cut short by a shell mix-up and not retried). This may be a consequence of
+the same teardown bug (updates failing silently once the engine is half-dead)
+or a separate delivery problem. It must be re-checked after the crash is
+fixed: type `nihao` and expect the preedit and the 你好/拟好 window.
+
+### 4.5 No in-engine Chinese/English toggle exists in the skeleton (known gap)
+
+`StandInEngine.ascii` defaults to false and nothing in the bridge toggles it
+from a key (Shift is only a modifier; no `setAsciiMode` call site). Switching
+languages today means switching the IBus engine (e.g.
+`ibus engine xkb:us::eng` and back). That path was not exercised because the
+acceptance failed earlier. The macOS shell's toggle key needs a Linux
+equivalent before this can be called done.
+
+### 4.6 Minor environment notes
+
+- `pkill -f 'ibus-daemon'` / `pkill -f 'dbus-monitor …'` matches the invoking
+  shell's own command line and kills it — use `pkill -x` or kill by PID.
+- `pkill -x mousepad` leaves a "previous session did not end normally"
+  restore dialog on next launch; click No (button at ~415,455 on 1280×800).
+- mousepad warns about running as root (red banner); harmless here.
+- AT-SPI warnings (`org.a11y.Bus` not provided) in daemon/extension logs are
+  noise; no accessibility bus on this minimal desktop.
+
+## 5. What is still missing for "really usable"
+
+1. **Fix the `cb_candidates` segfault (§4.3)** — the blocker. Without it the
+   engine dies on the most ordinary actions (switching windows mid-composition,
+   closing the app).
+2. **Re-run this acceptance after the fix** and confirm: preedit shows,
+   candidate window shows 你好/拟好, Space commits 你好, digit selection,
+   Backspace, Esc, and the focus-change/close cases all pass.
+3. **Real librime engine** (in progress with a colleague) — the stand-in knows
+   three words; it cannot be the acceptance for real pinyin.
+4. **IBus surrounding text** (not wired — `SessionBridge` notes it): ranged
+   replacement falls back to plain insertion; selection-as-input and per-app
+   drafts wait on it.
+5. **Chinese/English toggle** (§4.5) and the rest of `SessionServices.linux`
+   (search providers, terminal agents, notes/reminders/contacts/messages,
+   clipboard history, voice, pointer/key watches are still no-ops).
+6. **Settings UI, packaging/installer** (dependency on `ibus-gtk3`,
+   component install, autostart) — none exists yet.
+7. **Test app variety**: only mousepad (GTK3) was tried; Qt/GTK2/X11 apps
+   (XIM path) still untested.
+
+---
+
+# Second acceptance — 2026-12-09: crash fixed, typing PASSED
+
+Same stack as the first run (Xvfb + openbox + mousepad + ibus-gtk3, scripted
+by `start-desktop.sh`), engine built from the current tree with the
+`engine.c` fix described in `CRASH-LOG.md` ("Resolution — 2026-12-09").
+One environment correction versus the first run: the config the engine
+actually reads is `/root/.config/allinoneime/config.json` (CorePaths' home
+is the passwd entry, not `$HOME` — see CRASH-LOG), and it now holds
+`{"inputLanguages": ["zh", "en"], "defaultInput": "zh"}` — a user who added
+Chinese. Without it the session starts in English and no composition is
+possible at all, which accounts for the first run's §4.4 as observed here.
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | type `nihao` | preedit `nihao` underlined in the field, candidate window with 你好 (highlighted) / 拟好 — **PASS** (`shots/fix-01-nihao.png`, `shots/final-01-nihao.png`) |
+| 2 | Space | 你好 committed — **PASS** (clipboard readback `你好窝`, then `你好我`) |
+| 3 | type `wo`, press `2` | 窝 committed (2nd candidate) — **PASS** |
+| 4 | type `jintian`, Backspace ×2, Esc | 今天/金天 composed (`shots/fix-03-jintian.png`); input shortened, Esc dropped the composition, nothing committed — **PASS** |
+| 5 | switch to English | still no in-engine toggle (§4.5 stands; IBus engine switching is the way) — known gap, unchanged |
+| 6 | focus change mid-composition (type `ni`, focus xclock, back) | **no crash**; the composition is *kept* across the switch (the product's draft retention: typing resumes into `ni…`), Esc drops it, typing continues normally — **PASS** |
+| 7 | kill the focused app mid-composition | **no crash**; engine process alive, `ibus engine` still `allinoneime`; relaunched mousepad composes again (`jintian` + Space → 今天） — **PASS** |
+
+The old crash triggers (reset/focus-out/app-death as a *second* candidate
+update) were all re-run; the engine survived every one. The Swift package's
+tests still pass 4/4 (`make -C Linux/IBus test`).
+
+Still open (unchanged from §5): the in-engine Chinese/English toggle,
+surrounding text, the rest of `SessionServices.linux`, settings UI and
+packaging. The librime engine is task two of the same day; its state is in
+the session report (build not started — see the note below).
+
+> Note, 2026-12-09: librime 1.16.1 has **no official Linux prebuilt**
+> (GitHub release `1.16.1` ships macOS/Windows assets only — verified
+> against the release API), so it must be built from the source tarball
+> with the release's three plugins (hchunhui/librime-lua,
+> lotem/librime-octagram, rime/librime-predict). The tarball and the
+> rime-ice `2026.06.30` full.zip are downloaded (the zip's SHA-256 matches
+> the root Makefile's pinned `RIME_ICE_SHA256`); the plugin clones are in
+> place (lua 40a9217, octagram 57d18b9, predict 920bd41). The build itself
+> was stopped before it started by an execution-risk check on the cloned
+> plugin content and is waiting on an explicit go-ahead; nothing of
+> librime is built or installed yet, and the shell still runs on
+> `StandInEngine`.
+
+---
+
+# Third acceptance — 2026-12-09: librime 1.16.1 wired, real pinyin PASSED
+
+The note at the end of the second acceptance is superseded: the user gave the
+explicit go-ahead ("构建 librime 1.16.1 + 三个官方插件", 2026-12-09 09:30 PT)
+and the build went ahead. Level one is now the real engine.
+
+## What was built and installed
+
+- **librime 1.16.1 from the official source tarball** (no official Linux
+  prebuilt exists — see the second acceptance's note). CMake release build,
+  prefix `/usr/local`. The release's three plugins were already cloned under
+  `plugins/` (librime-lua `40a9217`, librime-octagram `57d18b9`,
+  librime-predict `920bd41`) and the configure found all three
+  (`rime_plugins_modules: lua;octagram;predict`, merged into the one library).
+  Evidence it is 1.16.1 and the plugins are in:
+  - `/usr/local/lib/librime.so.1.16.1` (5,720,568 bytes); `rime.pc` says
+    `Version: 1.16.1`; tools (`rime_deployer`, `rime_dict_manager`,
+    `rime_patch`, `rime_table_decompiler`) in `/usr/local/bin`.
+  - `strings librime.so.1.16.1` shows `rime_require_module_lua` /
+    `LuaTranslator`, `rime_require_module_grammar` (octagram),
+    `rime_require_module_predict`.
+  - System deps as the previous round left them (boost 1.83, glog, leveldb,
+    marisa, opencc, yaml-cpp, lua 5.4). Ubuntu's librime 1.10.0 was not used.
+  - The first `cmake --build -j4` run died mid-build with no error in the
+    log (interrupted); an incremental `-j3` rerun completed it, exit 0.
+- **Data**: rime-ice `2026.06.30` full.zip (SHA-256
+  `675d23b0…6c46ac`, the root Makefile's pinned `RIME_ICE_SHA256`) unpacked
+  and installed to `/usr/share/allinoneime/rime` (49 MB) by
+  `make -C Linux/IBus install` (new step; `RIME_ICE_DIR` names the unpacked
+  folder). The user folder `/root/.config/allinoneime/rime` (CorePaths'
+  passwd home, as with `config.json`) got the schema-list patch
+  (`default.custom.yaml`: only `rime_ice`, the root package's
+  `Resources/rime` words) and was **pre-deployed with
+  `rime_deployer --build`** (26.6 s): `build/` holds `rime_ice.*.bin` plus
+  its dependencies `melt_eng` and `radical_pinyin`, compiled by librime
+  itself.
+
+## The bridge (all changes inside `Linux/`; Core and the macOS shell untouched)
+
+- `Sources/CRimeLinux/` — a system-library target in the core `CRime`'s
+  shape: the same official 1.16.1 headers in `include/`, a `shim.h`, and a
+  modulemap (`link "rime"`, `pkgConfig: "rime"` so SwiftPM's own links —
+  the tests — find `/usr/local/lib`; without it `swift test` failed with
+  `cannot find -lrime`).
+- `Sources/AllInOneIMELinux/RimeEngine.swift` — `RimeServiceLinux`
+  (process-wide setup/initialize/start_maintenance, once; the first engine
+  waits out the deployment — with the pre-deployed dictionaries that is
+  moments) and `RimeEngine`, one librime session per field implementing
+  `PinyinEngine` directly against the C API (process key, commit, context →
+  snapshot with labels/pages, select on page, schema select with the
+  deployed check, commit composition, ascii mode). Deliberately not wired
+  yet, as its header says: the Mac wrapper's personal dictionaries, English
+  words among the candidates, the removed-candidates Lua filter (so
+  `deleteCandidate`/`setRemovedCandidates` keep the protocol defaults) and
+  redeploys.
+- The injection point: `SessionServices.linux(engine:)` now takes
+  `any PinyinEngine`; `SessionBridge`'s convenience init defaults to
+  `RimeEngine()`. `StandInEngine` stays as the tests' engine and the
+  fallback — hand one to `SessionBridge` and level one is the stand-in
+  again. The four bridge tests still pass 4/4 (`swift test`), unchanged:
+  they construct the stand-in explicitly.
+- `LinuxPaths.rimeSharedDir` / `rimeUserDir` name the two folders
+  (`ALLINONEIME_RIME_SHARED_DIR` / `ALLINONEIME_RIME_USER_DIR` override).
+- `IBus/Makefile`: links `pkg-config --libs rime`; installs the rime-ice
+  data; and the engine binary now depends on the `swift` target for real
+  (a Swift-only change previously left a stale binary — it bit this round:
+  the first `make` after the Swift changes silently kept the 17:13 binary).
+
+## Typing results (same Xvfb + openbox + mousepad stack, `start-desktop.sh`)
+
+Engine under test: `/usr/libexec/allinoneime-ibus` linked against
+`/usr/local/lib/librime.so.1` (ldd-verified). Mousepad showed its
+session-restore dialog first (the script's `pkill` had killed the previous
+one); dismissed with "No" before typing.
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | type `jintian` | preedit `jin tian` (rime-ice's segmentation), candidates 今天 (highlighted) / 金田 / 浸提 / 近体 / 进 — **PASS** (`shots/rime-02-now.png`) |
+| 2 | Space, type `tianqi`, Space, type `bucuo`, Space | continuous sentence, word by word; the `bucuo` page shows rime-ice's Lua emoji filter alive （不错 / 👍 / 不粗 / 不 / 🤷, `shots/rime-03-bucuo.png`); clipboard readback **今天天气不错** — **PASS** |
+| 3 | type `shi` | page 1: 是 / 时 / 事 / 实 / 十 (`shots/rime-05-shi-page1.png`) — **PASS** |
+| 4 | Page_Down | page 2, entirely different: 🔟 / 师 / 使 / 屎 / 💩 (`shots/rime-06-shi-page2.png`) — **PASS** |
+| 5 | press `2` on page 2 | 师 committed; clipboard readback **师** — **PASS** |
+| 6 | type `ni`, focus xclock, focus back | **no crash** (engine processes alive throughout, `ibus engine` still `allinoneime`); the composition is kept across the switch （你 / 尼 / 泥 / 逆 / 拟， `shots/rime-07-focus-switch.png`), as the product's draft retention has it — **PASS** |
+| 7 | Esc, type `hao`, Space | 好 committed (clipboard readback) — typing normal after the switch — **PASS** |
+
+Still open (unchanged in kind): the in-engine Chinese/English toggle is the
+session's own (Shift-tap and the layout output work as the core drives
+them; not separately exercised here), surrounding text, the rest of
+`SessionServices.linux`, settings UI and packaging — plus the RimeEngine
+follow-ups listed above (personal dictionaries, removed candidates,
+redeploy on settings change, background deployment instead of the first
+engine's wait).
+
+---
+
+# Fourth acceptance — 2026-12-09: the AI main line PASSED (against a local stub)
+
+The owner's goal for this round: parity with macOS, phase one — the gap list
+(`Linux/PARITY.md`, written this round from a full inventory: ~160 macOS
+user-visible feature points; the typing core was already aligned) and then the
+first main line: AI service configuration + the Magic Key / @ commands,
+end to end in the Linux engine.
+
+**Environment note.** This VM's root filesystem had been rebuilt since round
+3: `/usr/local` (librime), `/usr/libexec` (the engine), the desktop stack and
+even `ibus` were gone; only the workspace persisted. Everything was rebuilt
+before the acceptance could start: the apt packages of rounds 1–3 plus
+`libibus-1.0-dev`, `libsecret-1-dev`, `libsecret-tools`, `gnome-keyring`
+(the trimmed apt index lives in `~/.apt-trim` — /tmp is a 512 MiB tmpfs and
+the full index overflows it), and librime 1.16.1 from the official source
+tarball with the release's three plugins (lua `40a9217`, octagram `57d18b9`,
+predict `920bd41`; configure found all three, `rime.pc` says 1.16.1,
+`/usr/local/lib/librime.so.1.16.1`). rime-ice 2026.06.30 re-downloaded, its
+SHA-256 checked against the root Makefile's pin, plus the product's
+`Resources/rime/default.custom.yaml`. The engine was reinstalled with
+`make -C IBus install` and links both librime and libsecret (ldd-verified).
+
+## What was built (all inside `Linux/`; Core and the macOS shell untouched)
+
+- **The secret store** (`Sources/AllInOneIMELinux/SecretServiceStore.swift`,
+  `Sources/CSecretService/`, `Sources/CLibSecret/`): the core's
+  `SecretStore` closures over libsecret's synchronous API (its entry points
+  are variadic, hence the thin C layer with fixed signatures). Items ride
+  under the core's service name with the provider as account; the host
+  binding, ending, save time and created/modified stamps ride as attributes.
+  `Platform.linux` installs it. With no keyring answering, saves fail with
+  the keyring's reason and nothing is kept — no plaintext fallback.
+  Two real bugs were found and fixed on the way, both reproduced first:
+  (1) libsecret's `secret_item_get_created/modified` handed back a garbage
+  `GDateTime` that crashed `g_date_time_to_unix` in the test runner — the
+  stamps now ride as attributes set at save time instead; (2) a service-wide
+  search can fail wholesale when gnome-keyring's in-memory index holds a
+  deleted item's path (seen after many rapid store/clear cycles; a daemon
+  restart rebuilt the index) — the store now also provides the core's
+  throwing `listing`, so a caller moving keys never mistakes an unlistable
+  keyring for an empty one. `secret-tool` was tried first and dropped: its
+  `search` prints no attributes on this build, so accounts/attributes can't
+  be answered through it.
+- **`allinoneime-config`** (new executable target): the settings entry point
+  until there is a settings window — provider, model, base URL and Magic
+  Key through the core's `Config.change`, the key through `APIKeys`, exactly
+  as the Mac's Settings writes them.
+- **The wake fix** (`SessionBridge.swift`): the session's `deliver` queued
+  its answers but never called `onWake`, so an asynchronous result — a
+  conversion's, above all — sat in the inbox until the next keypress and
+  the panel never changed. First desktop run of this round showed it
+  exactly (the request reached the stub, the panel kept the original
+  sentence). `deliver` now wakes the engine's loop; a headless regression
+  test (`SessionBridgeAITests`, stub on-device model) covers it.
+
+## Configuration used (all through the new CLI, as a user would)
+
+```
+allinoneime-config provider openai
+allinoneime-config base-url http://127.0.0.1:18099/v1
+allinoneime-config model stub-1
+allinoneime-config key set        # an obviously fake key, from stdin
+allinoneime-config show           # → provider openai, model stub-1, base URL as above,
+                                  #   API key: set (kept in the secret store), Magic Key: @
+```
+(`inputLanguages`/`defaultInput` were set to zh-first in the same
+`config.json` directly, as in round 2 — the CLI's slice is the AI settings.)
+gnome-keyring runs on the desktop's bus, unlocked with an empty password;
+the provider is `acceptance/stub-openai.py`, a local OpenAI-compatible stub
+streaming three fixed lines (the repo's rule: tests stub the provider). **A
+real provider endpoint is not verified — that takes the owner's key, and
+this round's pass must not be read as one.**
+
+## Results (`acceptance/drive-ai.sh`, same Xvfb + openbox + mousepad stack)
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | type `@` | the command list opens in the IBus table: improve / translate / question / open / reply / note / reminder… — **PASS** (`shots/ai-01-magic-key-list_000.png`) |
+| 2 | type `improve`, Return, compose `jintian tianqi bucuo women chuqu zouzou ba` word by word | the command's line holds 今天天气不错我们出去走走把 — **PASS** (`shots/ai-03-improve-input_000.png`) |
+| 3 | Return | the request reaches the stub (its log: model `stub-1`, `stream: true`, `authorization_present: true` — the key came from the keyring — 14 messages, the sentence last); the panel shows the original plus the stub's three versions, the first highlighted — **PASS** (`shots/ai-04-improve-results_000.png`) |
+| 4 | Return | the first version commits into mousepad; clipboard readback **今天天气晴朗，正是出门走走的好时候。** — **PASS** (`shots/ai-05-improve-committed_000.png`) |
+| 5 | `@question`: `@` + `jintian tianqi zenmeyang` + Return | a clean second request (2 messages, the question last); the panel shows `Q: 今天天气怎么样` and the streamed `A:` with the stub's lines — **PASS** (`shots/ai-07-question-answer_000.png`) |
+| 6 | regression: plain pinyin after everything | `nihao` + Space commits 你好 (clipboard readback) — **PASS** (`shots/ai-08-pinyin-sanity.png`) |
+
+Tests: `swift test` 7/7, three runs in a row — the four bridge tests of
+rounds 1–3, the wake regression test, and two Secret Service tests that
+round-trip a fake key through the real keyring (write/read/attributes/host
+binding/setComment/delete, and `APIKeys` save/load/source through the
+store). The suite's tests stand down when no keyring answers; here they ran
+for real. One flake was found and fixed on the way: the two secret tests
+shared one throwaway account and, running in parallel, deleted each other's
+item — each test now has its own account.
+
+Still open (unchanged in kind, and now ordered in `PARITY.md`): the CLI
+session backends for `@question` (Claude Code/Codex/Antigravity/Kiro —
+core-complete, shell-unwired), surrounding text and selection, the settings
+window, clipboard history, a real `@open` index, notes destinations, voice,
+and packaging. The fake key this round used stays in this VM's keyring
+under the `openai` account, pointing at the stub; it is not a real key.
+
+---
+
+# Fifth acceptance — 2026-12-09: CLI sessions wired, surrounding text read
+
+The two items at the top of `PARITY.md`'s order after the AI main line:
+(2) the CLI session backends for `@question`, and (3) surrounding text and
+selection. Both are wired, and both were verified end to end on the desktop
+stack. All changes are inside `Linux/`; Core and the macOS shell untouched;
+nothing committed or pushed.
+
+**Environment note.** The VM's root filesystem was rebuilt *again* in the
+middle of this round (it died during the first final regression): `/usr/local`
+(librime), `/usr/libexec` (the engine), the desktop stack and `ibus` were
+gone; the workspace and the home directory persisted. Everything was rebuilt
+by the recorded steps — the apt packages of rounds 1–4 via the trimmed index
+in `~/.apt-trim`, librime 1.16.1 from the official source tarball with the
+release's three plugins at the same pinned commits (lua `40a9217`, octagram
+`57d18b9`, predict `920bd41`; `rime.pc` says 1.16.1, the library carries
+`rime_require_module_lua/grammar/predict`), rime-ice 2026.06.30 re-downloaded
+with its SHA-256 checked against the root Makefile's pin
+(`675d23b0…6c46ac`, matches), the rime user folder pre-deployed, the engine
+reinstalled with `make -C IBus install` (ldd-verified against librime,
+libibus, libsecret). The source trees now live in `~/workspace/rime-build/`
+so the next rebuild starts from the downloads, not from zero. **The final
+regression below ran on that clean install.** One fixture note, recorded
+because it cost a diagnosis cycle: the acceptance `config.json` must carry
+`inputLanguages: ["zh", "en"]` and `defaultInput: "zh"` (as phase one left
+it); a config written fresh by the CLI defaults to English only, under which
+pinyin does not compose in a field at all and every drive that types a
+question silently lands on `@improve` over Latin letters instead.
+
+## Task 1 — CLI sessions for `@question`
+
+What was built (all `Linux/`):
+
+- `LinuxShellEnvironment.swift` — the login-shell environment, mirroring the
+  Mac's `ShellEnvironment` (same variable list and marker technique, through
+  the core's portable process gathering; the login PATH entries lead, the
+  desktop session's follow). Warmed in the background at shell start; the
+  main thread never waits.
+- `ClaudeSessionLinux.swift` — the mirror of the Mac's `ClaudeSessionMac`:
+  the four managers (`ClaudeCodeBackend`, `CodexBackend`,
+  `AntigravityBackend`, `ACPBackend.kiro`) over the core's
+  `ProcessClaudeSessionLauncher`, executables resolved on the merged login
+  PATH with the `~/.local/bin` fallback, MCP servers by the core's own
+  rules; `SessionServices.linux` now injects
+  `Converter(questionSessions:)`; the engine's disconnect stops the
+  sessions' processes with it.
+- `allinoneime-config backend <provider|claude|codex|antigravity|kiro>` —
+  the same choice as Settings → AI, through `Config.change`; `show` prints
+  it as a `questions:` line.
+- The fake CLIs are the core's own acceptance-test fake
+  (`QuestionSessionAcceptanceTests`' `FakeCLI.script`), extracted verbatim
+  into `acceptance/fake-cli.py` and copied onto PATH as `claude`, `codex`,
+  `agy`, `kiro-cli`; each logs its argv and protocol lines to
+  `acceptance/fake-log/<program>.jsonl`.
+
+Results (`acceptance/drive-cli.sh`, clean install; question typed as pinyin
+今天天气怎么样 in mousepad each time):
+
+| # | backend | result |
+| --- | --- | --- |
+| 1 | claude (stream-json) | panel: `Q: 今天天气怎么样`, `A: Claude says: 今天天气怎么样` — **PASS** (`shots/cli-01-claude-answer.png`) |
+| 2 | claude follow-up 今天冷不冷 | answered in the same conversation (`A: Claude says: 今天冷不冷`); the fake's log shows **one** process start (pid 11660) carrying **two** user lines — session continuity — **PASS** (`shots/cli-02-claude-followup.png`) |
+| 3 | codex (app-server) | `A: Codex says: 今天天气怎么样`; log shows `app-server` argv with the core's feature-off `-c` flags, then initialize / initialized / config/read / thread/start / turn/start — **PASS** (`shots/cli-03-codex-answer.png`) |
+| 4 | kiro (ACP) | `A: Kiro says: 今天天气怎么样`; log shows initialize / session/new / session/set_mode / session/prompt — **PASS** (`shots/cli-04-kiro-answer.png`) |
+| 5 | antigravity (ACP, driven by hand) | `A: Antigravity says: 今天天气怎么样`; log shows `acp --agent allinoneime` with the agent found — **PASS** (`shots/cli-05-agy.png`) |
+| 6 | restore | `backend provider` at the end; `show` confirms the provider/stub config — **PASS** |
+
+**Real tools: not verified.** A real `codex` is installed on this VM
+(codex-cli 0.164.0-alpha.9) but `codex login status` says *Not logged in*,
+and no live question was run through it — the repo's rule (tests are offline
+and free) and the missing sign-in both say no. `claude`, `agy` and `kiro-cli`
+are not installed. So this item is **fake-CLI verified end to end; real
+tools await the owner's sign-in** — the fakes speak the protocols the core's
+own acceptance tests pin, but they are not the tools. Antigravity's
+signed-in check keeps the documented Linux shape: the core's keychain half
+is Apple-only, so on Linux only the file-based half can say signed-in (the
+fake's `auth status` answered `{"loggedIn": true}`, which is that half
+answering); a real `agy` with no sign-in files will report signed-out, as
+`PARITY.md` gap 2 records.
+
+## Task 2 — Surrounding text and selection
+
+What was built (all `Linux/`):
+
+- `LinuxFieldReading.swift` — `SurroundingText` (text/cursor/anchor in
+  Unicode scalars, as IBus counts, with the surrogate-safe conversions to
+  the core's UTF-16 offsets kept in this one place) and `LinuxFieldReading`,
+  the counterpart of the Mac's `FieldReading`: the wants-loop context for a
+  key, the after-pause read, the selection (nil for none, blanks-only, or
+  over the Mac's 50,000-unit cap).
+- `SessionBridge` — the context for a key is now built through that loop
+  instead of an empty `FieldContext()`; `.replace` replaces by range
+  (`deleteSurroundingText` over the range the last telling named, then the
+  commit; a plain commit at the caret when no telling covers the range);
+  `.checkNextReplace` reads back for real; `.readField` / `.readSelection` /
+  `.readPasswordField` answer from the last telling and the content type.
+- The C side — a delete-surrounding callback in the bridge ABI, and the
+  engine vfuncs `set_surrounding_text` / `set_content_type` forwarded to the
+  bridge (the parent handlers keep the engine's own copies).
+
+Two findings in the IBus stack decided whether any of it could work; both
+were proven against the ibus 1.5.29 sources and by instrumented runs:
+
+1. **The textbook opt-in does not survive.** Calling
+   `ibus_engine_get_surrounding_text` in the enable handler (the documented
+   way to ask) produced *zero* tellings in every instrumented run: the
+   client library (libibus's `IBusInputContext`) sets
+   `needs_surrounding_text` back to false when the "Enabled" signal
+   arrives, and the daemon sends that signal after the enable — the request
+   is cleared before any client acts on it. The mechanism that holds is
+   IBusEngine's construct-only `active-surrounding-text` property ("the
+   daemon will call RequireSurroundingText on every focus-in/out event").
+   The factory already passes that property in the construction
+   parameters — **as false**. `engine.c` therefore has a constructor
+   override that turns the passed value on (and adds the parameter where a
+   factory does not pass it). After the change, tellings arrive on focus
+   and again immediately before the key that needs them.
+2. **A normal field never "tells" its content type.** The daemon forwards
+   a content type only when it changes, and a normal field's (purpose 0)
+   is the value every context starts with — so `set_content_type` never
+   fires for ordinary fields, and the core's rule (a field is read only
+   once it is known not to be a password field) left every ordinary field
+   unread. The engine now reads its own cached content type
+   (`ibus_engine_get_content_type`) at focus-in and tells the bridge before
+   the focus: the GTK client sets the type *before* it focuses the field
+   (verified in the client source, in that order), a password/PIN purpose
+   still tells as a password field, and a GTK password entry (visibility
+   off) never gives the engine focus at all. A client that never speaks to
+   IBus still leaves its fields untold, and untold still means unread.
+
+Results (`acceptance/drive-surrounding.sh`, clean install; preset text
+`world peace and quiet in the fields` in mousepad, `world` selected, the
+round-4 stub provider answering):
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | select `world` | the engine is told the field with cursor 5, anchor 0 — the selection, before the `@` key is processed — **PASS** |
+| 2 | `@`, `improve`, Return (choose), Return (run) | the engine's log: `conversion started (5 chars, @improve)` — the conversion ran on exactly the selected text — **PASS** (`shots/surround-04-improve-results.png`) |
+| 3 | panel | row 1 the original `world`, rows 2–4 the stub's three versions, the first highlighted — **PASS** |
+| 4 | Return (pick the first version) | the selection is replaced **in place**; clipboard readback: **今天天气晴朗，正是出门走走的好时候。 peace and quiet in the fields** — the stub's first line where `world` stood, the rest untouched — **PASS** (`shots/surround-05-replaced.png`) |
+| 5 | regression | pinyin (`nihao` → 你好 candidates and commit), `@improve` over typed text, `@question` via the provider — all as in rounds 3–4 — **PASS** |
+
+**Degradation, recorded as observed** (clients that tell no surrounding
+text — mousepad itself with `GTK_IM_MODULE=xim`, reaching the engine
+through the daemon's XIM server; the drive script's second half):
+
+- No surrounding text is ever told over the XIM bridge (instrumented count
+  for a full session — focus, typing, selecting, `@`: **0**), so no command
+  can read a selection or replace by range there; the bridge's fallbacks
+  (selection nil, replace = commit at the caret) are what such a client
+  gets, and they are covered headlessly by the tests below.
+- Pinyin composition over XIM works (candidates, commits), and the engine
+  stays alive and selected throughout.
+- The `@` flow over the bridge is **not** the IBus path's, and was seen
+  two ways in two runs: once the `@` committed as a literal character (the
+  selection lost to type-over, the following command keys swallowed, no
+  document change after), and once it opened the three-command selection
+  menu (Translate / Improve / Ask AI) with the selection intact. Neither
+  run could read or range-replace the selection. The inconsistency itself
+  is the record: the XIM bridge is a legacy path and behaves like one.
+- xedit (Xaw) never opens an XIM connection in this VM at all — keys reach
+  it literally with the engine never in the path — so it probes nothing;
+  it is named here so nobody retries it as the no-surrounding probe.
+
+Tests: `swift test` **12/12** on the clean install — the seven of rounds
+1–4 plus five new surrounding-text tests (the selection read at the Magic
+Key; `@improve` over a selection replacing exactly its range in the field
+model; no telling → the list still opens with no selection taken; a
+password field by content type reads nothing and keeps no draft;
+surrogate-pair offsets across the scalar/UTF-16 conversions).
+
+Housekeeping this round: the drive scripts delete their previous
+screenshots before running (scrot appends `_000` instead of overwriting,
+which had already made one stale shot readable as a fresh result);
+`drive-cli.sh` waits out the old mousepad and opens a named empty file (a
+lingering mousepad otherwise takes the launch over with a dirty document);
+the temporary engine logging, the stderr-wrapper binary and the probe
+component used during diagnosis are all removed, and the engine in
+`/usr/libexec` is the plain `make install` build.
+
+---
+
+# Sixth acceptance — 2026-12-09: the settings window, clipboard history, `@open` search
+
+The next three items of `PARITY.md`'s order: (4) the settings window, AI page first; (6) clipboard
+history (⌃V); and (7) an `@open` search worthy of the name. All three are wired and verified on the
+desktop stack. All changes are inside `Linux/`; Core and the macOS shell untouched; nothing committed
+or pushed.
+
+**Environment notes.** This time the VM kept everything (librime, the engine, the desktop stack), so
+no rebuild stands in front of the results. Two things cost diagnosis and are recorded so the next
+round doesn't pay again:
+
+- **The keyring was not the one round 4 left.** The desktop restart for this round started a fresh
+  session whose gnome-keyring had a `login` keyring with a password that was not the empty one round
+  4 recorded (an unlock prompt answered "incorrect" to it). The only item that keyring ever held was
+  round 4's fake stub key, so it was replaced, not cracked: the file stands aside as
+  `~/.local/share/keyrings/login.keyring.bak-round6`, and a new blank-password **Default keyring**
+  was created the desktop's own way — `gcr-prompter` running (this session had none, which is also
+  why bare secret-service calls hung silently), then a store to trigger its "choose password" prompt,
+  blank, confirmed through its "store unencrypted" warning. After that, saves and reads answer at
+  once (`allinoneime-config key set/status` verified before the window was driven).
+- **The engine composes inside the settings window too** (it is a GTK/IBus client like any other):
+  the first attempt to type the model `stub-2` landed as the pinyin candidate 徒步. The window is
+  driven with the plain xkb engine selected; the product behaviour is correct — a Latin model id is
+  what the Mac's English input source is for.
+
+## Task 1 — The settings window
+
+What was built (all `Linux/`):
+
+- `allinoneime-config` grew the commands a window needs, all through the same core calls:
+  `dump` (the window's whole view as JSON, read through `Config.load`/`APIKeys`), `model-for`,
+  `base-url-for` and `key-for` (any provider, not just the current one), `default-input`,
+  `languages`, `clipboard-history on|off` and `clipboard-history-limit`.
+- `Settings/allinoneime-settings`: a GTK 3 window (PyGObject — the runtime and its bindings are the
+  desktop's own; no GTK development headers exist here for a compiled front end) that keeps nothing
+  of its own: it reads through `dump` and writes through the CLI, so the file and the keyring hold
+  exactly what either surface last wrote. Two pages: **AI** (the provider; per-provider model, base
+  URL and API key with its keyring status; where `@question` goes) and **General** (the Magic Key,
+  the start input, the input languages, the clipboard-history switch and its limit). Installed by
+  the IBus Makefile with the CLI (both to `/usr/libexec`, plus a `.desktop` entry — which `@open`
+  then finds, below). Hosted/Apple are not offered, as the Mac greys out what can't be used.
+
+Results (the window driven by hand; `drive-settings.sh` then proves the engine side):
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | type a fake key, **Save key** | the window's status: "Set — kept in the keyring"; `allinoneime-config key status` agrees — **PASS** (`shots/settings-04-key-saved.png`) |
+| 2 | set the model to `stub-2`, **Save AI settings** | `dump` shows `openai.model = stub-2`; the window re-reads and shows it — **PASS** (`shots/settings-06-recheck.png`) |
+| 3 | General: Magic Key `@` → `~`, **Save general settings** | `dump` shows `trigger: ~`, the languages and the clipboard switch unchanged — **PASS** (`shots/settings-09-trigger-saved.png`) |
+| 4 | restart the engine, type `~` in mousepad | the command list opens on `~` — **PASS** (`shots/settings2-01-tilde-list.png`) |
+| 5 | `~improve` over 今天天气不错 | the stub's log: **model `stub-2`, `authorization_present: true`** (the key the window saved, from the keyring), and the first version commits — **PASS** |
+| 6 | restore | trigger `@` and model `stub-1` again (through the CLI), as rounds 4–5 left them |
+
+One behaviour worth its own line: while the keyring was still locked, the window's save did not hang
+or lie — the CLI's 20-second timeout surfaced as a warning in its status line and nothing was
+written. The gap to the Mac's six pages (~95 items) stands as `PARITY.md` gap 4 now records it: this
+round covers the AI page and General's core items; Commands (the custom-command editor), Week,
+More (voice, rewrite styles, plugins, privacy, per-app profiles…) and About have no Linux pages yet.
+
+## Task 2 — Clipboard history (⌃V)
+
+What was built (all `Linux/`):
+
+- `LinuxClipboardHistory.swift`: the store (one JSON file in the data directory, written through the
+  platform's private write — the file stands at 0600; newest first, a text copied again stands first
+  again, trimmed to what the config keeps) and the recorder (the engine process polls the clipboard
+  every 0.6 s on its own queue; what the clipboard held when the watch starts is not recorded; with
+  the setting off the store is emptied, as the Mac's is). `SessionServices.linux` hands every session
+  the core's `ClipboardHistoryServices` over them; the recorder starts as the first engine is made.
+- The clipboard is read now (`LinuxClipboard.readText`, `xclip`/`wl-paste`): the bridge answers the
+  session's `readClipboard` from a background queue through its inbox — never on the engine's thread —
+  where before it answered `.none`. A command's ⌃V paste gains the real clipboard by the same path.
+
+Results (`acceptance/drive-clipboard.sh`, clean engine; three copies made in mousepad by Ctrl+A/Ctrl+C):
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | copy 今天, then 天气, then 不错 | the store reads `['不错', '天气', '今天', '今天天气晴朗…']` (the last from the settings drive's readback) — recording, newest first — **PASS** |
+| 2 | Ctrl+V in the cleared document | the panel lists the four texts, 不错 highlighted — **PASS** (`shots/clip-01-panel.png`) |
+| 3 | ↓ ↓, Return | 今天 (the oldest of the three) is in the document; clipboard readback **今天** — **PASS** (`shots/clip-03-inserted.png`) |
+
+**Degradations, recorded plainly.** Texts only: a copied image is neither recorded nor answered for,
+so the panel's image rows don't happen here yet. `canPassPasteKey` is false — IBus gives an engine
+no way to post the app's own paste key (a text row needs none: it goes in by commit). Recording is a
+poll, not a change notice (XFixes would be a C watch of our own), and it runs only while an engine
+process lives — which on a desktop session is from the first field focused, not from login.
+
+## Task 3 — `@open` search
+
+What was built (all `Linux/`): `LinuxOpenSearch.swift` — the app index (the XDG application folders'
+`.desktop` entries: generic and localised names, a Chinese name as the row's `chineseName`, the
+entry's own file name as a name too) and a bounded home index (the home folder plus the core's config
+and data folders; depth 8, 30,000 entries, hidden and build folders skipped), kept in memory and
+refreshed off the key's thread; the standard user folders stand as places. Matching and ranking are
+the core's `FileSearchRanking`, over what `@open` opened before too — which is kept now
+(`LinuxOpenHistory`, a file beside the clipboard history's; `loadOpenHistory`/`recordOpen` wired).
+`instantResults` answers from memory only, as the seam requires. Opening learned the desktop's ways
+(`LinuxOpen.open`): a `.desktop` entry is launched (`gio launch`), a program or script is shown in
+its folder, everything else goes to `xdg-open`.
+
+Results (`acceptance/drive-open.sh`):
+
+| # | query | result |
+| --- | --- | --- |
+| 1 | `mousepad` | row 1 **Mousepad** (the app), then Text Editor Settings, then the drive logs by name — **PASS** (`shots/open-01-app.png`) |
+| 2 | `acceptance` | the acceptance folder, **ACCEPTANCE.md**, the repo's acceptance tests — the home index by name — **PASS** (`shots/open-02-file.png`) |
+| 3 | `settings` | row 1 **AllInOneIME Settings**; Return launches it (the window opens on the restored config) and the open is in `open-history.json` — **PASS** (`shots/open-03-settings-rows.png`, `open-04-settings-launched.png`) |
+
+**What it is not yet.** There is no content search: `searchFiles` answers with the name search (the
+Mac's full search reads what files contain, through Spotlight). App names aren't matched by their
+pinyin spelling or initials (the Mac's index spells Chinese names out), rows carry no icons (IBus
+rows here are text), and the index's bounds (depth, count, a 120-second refresh) are this shell's
+choices, not a tracker's.
+
+Tests: `swift test` **20/20** — the twelve of rounds 1–5, five clipboard tests (the store's order and
+trim, its file round-trip, the recorder's seeding/off-clears, and ⌃V's panel over a seeded store:
+rows in order, ↓ + Return putting the history's newest in), and three `@open` tests (a `.desktop`
+entry's parsing, apps found by their English/Chinese/entry names and files by name with the history
+standing first, the open history's round-trip). Regression: `drive-ai.sh` re-run whole on the final
+build — both flows pass on the restored config (the stub's last line: model `stub-1`,
+`authorization_present: true`); the settings, clipboard and `@open` drives above ran on the same
+build. `drive-cli.sh` and `drive-surrounding.sh` were not re-run this round; the seams they cover
+are untouched except the clipboard read, whose in-command path the AI drive exercises.
+
+
+# Seventh acceptance — 2026-12-09: the settings window's remaining pages, `@note`/`@reminder` destinations, `@agent`'s terminal
+
+The three items this round: (1) the settings window grows the Mac's remaining pages — Commands (with
+the custom-command editor), This Week, More, About — over the same rule as round 6 (the window keeps
+nothing; every read and write goes through `allinoneime-config`, i.e. the core's `Config.change` /
+`APIKeys`); (2) `@note` and `@reminder` gain Linux destinations (a Markdown folder of our own in the
+data directory, resp. a local store plus a desktop notification); (3) `@agent` learns to open a real
+terminal. All changes are inside `Linux/`; Core and the macOS shell untouched; nothing committed or
+pushed. The desktop stack survived from round 6 (no rebuild); `xfce4-terminal` and `libnotify-bin`
+were installed for task 3 — this VM had no terminal emulator at all. The config the round started
+from was backed up (`config-backup-round7.json`) and restored at the end, key included (a fake stub
+key was set for the drives and cleared after).
+
+## Task 1 — The settings window, six pages
+
+What was built (all `Linux/`): `SettingsSupport.swift` (the testable library logic: command
+validation/saving through the core's `CustomCommand` rules, style-name parsing, the `WeekView` over
+`WeekStats.restore` + `snapshot`, the version from the core's `AppVersion`), CLI growth in
+`AllInOneIMEConfig` (`pages.swift`, `dumpPages.swift`, ~30 new commands: `command-set`/`-delete`,
+`agent-*`, `notes-*`, `voice-*`, `rewrite-styles`, `improve-translates`, `redaction-*`, `app-profile`,
+`extension-*`, `type-out`, `updates`, `week`, the dump's new sections), and the GTK window grown from
+two pages to six.
+
+Results (the window driven on the desktop with the plain xkb engine selected, as round 6 learned;
+`drive-round7.sh` then proves the engine side):
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | Commands page → **Add Command…** → editor: name `sig`, kind *Insert text*, body `Best regards, Wei`, **Save** | the page lists `@sig — snippet` with Edit…/Delete, status "Saved. The engine picks the change up when it restarts."; `dump` shows the command exactly — **PASS** (`shots/settings7-03…06`) |
+| 2 | More page: check the 口语 rewrite style, switch **@improve also translates** on, **Save More settings** | `dump`: `rewriteStyles.enabled = [润色, 简洁, 正式, 口语]`, `improveTranslates = true` — **PASS** (`shots/settings7-07…12`) |
+| 3 | This Week page | renders from the same `usage.json` source the CLI reads: the this/last-week switch, all counts 0, the by-day list with today marked, and the honest line that nothing has been counted on this device yet because the Linux engine keeps the week's counts in memory — **PASS as a page; the data stands empty (below)** (`shots/settings7-13-week-page.png`) |
+| 4 | About page | name, **Version 0.7.7** (the core's `AppVersion.string`, not typed in), © 2026 MicroZ LLC · FSL-1.1-ALv2, the Mac's four links, the config/data/plugins paths — **PASS** (`shots/settings7-14-about-page.png`) |
+| 5 | engine restarted; mousepad: `@sig` | the panel offers the snippet; Return puts **Best regards, Wei** in the document (clipboard readback agrees) — the window's save is the engine's behaviour — **PASS** (`shots/round7-01…02`) |
+| 6 | `@improve` over 今天天气不错 under the More page's new config | answered by the stub (model `stub-1`, the keyring's key, `authorization_present: true`); the versions panel lists the original + the stub's three lines and the first version commits — **PASS as a flow**. What it does not prove: which styles the prompt carried. An A/B control (styles back to three, translate off, same flow) produced a stub log line identical in shape (`messages: 14`, same excerpt) — the stub logs only an excerpt of the last user message, so the style list inside the prompt is not observable from its side. The More change itself is verified at the config level (step 2's dump, the file the engine reads — the same file step 5 proves it reads). Recorded as such, not dressed up. |
+
+**What stands, plainly.** The Week page has no data to show until the engine side keeps the week's
+counts: `SessionServices.linux` still hands the session the core's in-memory `WeekStats`, nothing is
+written to `usage.json`, and the per-app counts additionally need the stats' salt kept somewhere —
+the Secret Service store is the place, not yet wired. Plugins and script extensions are listed and
+their switches written from the same scans and config the Mac uses, but the Linux services still
+answer the core's defaults (empty), so the engine does not load or run them. Notion's link Test /
+target resolution is not in the window (it is an async network call; the CLI is synchronous and the
+repo's rules bar blocking it) — the token and an already-resolved target are shown and kept. The
+editor has no Test-run button and no graphical icon/color pickers (both are text fields over the
+same config). Type-out, updates and voice remain config-face on Linux (gaps 11, 13, 5) and the
+window says so next to each. Apple-only items are omitted, not faked: the Notes app destination,
+Raycast script discovery, iCloud sync, the input-source enablement steps, the Mac's permission
+Doctor.
+
+## Task 2 — `@note` and `@reminder` destinations
+
+What was built (all `Linux/`): `LinuxNotes.swift` (the core's `NoteDestinations.make` with our own
+system destination: `notes/` in the data directory, created 0700 — it is ours; a folder the user
+chose is still never created, by the core's rule — both saved through the core's
+`MarkdownFolderDestination`; a shell-side search over the folder, there being no note-search seam in
+the session), `LinuxReminders.swift` (the store: `reminders.json` in the data directory, written
+0600, sorted as the Mac's list is; a `notify-send` notification when one is added, silently skipped
+when the tool is absent), wired in `LinuxSessionServices.swift`.
+
+Results (`drive-round7.sh` flow C, `drive-round7b.sh` flow D2):
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | mousepad: `@note` + 今天天气不错 + Return | the notice "Saved to "notes"" shows, and `notes/今天天气不错.md` exists in the data directory (0700 folder) with the core's front matter (`created: 2026-12-09T21:13:32Z`) and the sentence as its body — **PASS** (`shots/round7-05…06`) |
+| 2 | `@reminder` + 明天下午三点开会 + Return | the panel shows the parsed reminder as a confirmation row （明天开会） — a reminder is confirmed, not fired by the first Return; a first drive that missed this recorded the miss, not a pass — **PASS, as the core's flow** (`shots/round7-12-reminder-preview.png`) |
+| 3 | Return again (confirm) | `reminders.json` (0600) holds it: title 明天开会， due **2026-12-10 15:00** (`hasTime: true`) — 明天下午三点 read by the core's own parser — **PASS** |
+| 4 | the creation notification | a `dbus-monitor` on the session bus caught the notification client's `GetServerInformation` call to `org.freedesktop.Notifications` 11 ms after the store's `created` timestamp: the notification is genuinely issued. Nothing displayed and no `Notify` followed — **no notification daemon runs in this desktop** (nothing owns the name), so delivery ends there. On a desktop with a daemon (any normal GNOME/Xfce session) the same call displays. Recorded as issued-not-displayed, not as shown. |
+
+**Degraded, as `PARITY.md` gap 8 now records it:** a reminder's due time is stored, never fired —
+the shell has no scheduler (a systemd user timer or a daemon is new machinery, not a port). Notion
+saves through the core unchanged with its token read from the Secret Service store, but a target
+still has to be resolved into the config by hand; a config naming Notion without one answers
+`notionNotSetUp` at save time rather than saving anywhere else (unit-tested, no network).
+
+## Task 3 — `@agent` in a terminal
+
+What was built (all `Linux/`): `LinuxTerminal.swift` — `LinuxTerminalLauncher` behind the session's
+`runInTerminal` / `launchInTerminal` / `continueInAgent`: `$TERMINAL` first (a stale value is
+skipped, not fatal), then xdg-terminal, gnome-terminal, kgx, konsole, xfce4-terminal, tilix,
+alacritty, kitty, foot, xterm; each is handed a login shell running the command with every argument
+quoted as one shell word (the prompt last, inert data — where the Mac writes a prompt file, the
+comment in the code says why quoting serves here), the line ending in `exec bash`, plus the
+terminal's own hold flag where it has one. `agentInstalled` / `programInstalled` answer from the
+login shell's PATH. For the acceptance the agent is a stand-in script
+(`acceptance/fake-bin/aioime-fake-agent`, set as the custom agent command by absolute path): it logs
+its argv and stays alive — a real agent CLI is the owner's to sign in.
+
+Results (`drive-round7b.sh` flow E2):
+
+| # | step | result |
+| --- | --- | --- |
+| 1 | mousepad: `@agent` + 帮我看这个文件 + Return | an xfce4-terminal window opens and stays open: its banner reads "aioime-fake-agent running", the process list shows `/usr/bin/xfce4-terminal --hold -x bash -lc '<agent path>' '<prompt>'; exec bash` — **PASS** (`shots/round7-15-agent-terminal.png`) |
+| 2 | the hand-off itself | the stand-in's log (`fake-log/agent-terminal.log`) records `argv: <帮我看这个文件>` — the typed text reached the agent as its first message, whole — **PASS**. (In the terminal's own font the Chinese renders as boxes — a font in this VM, not the text; the log is the evidence.) |
+
+**What stands:** background agents (`@tasks`: `startAgent` / `listAgents`) and the Claude session
+hand-off (`continueClaudeSession`) remain the core's unsupported defaults — `PARITY.md` gap 9.
+
+Tests: `swift test` **43/43** — the twenty of rounds 1–6, fourteen for the destinations and the
+terminal (note save / same-name-kept / search-back / chosen folder / Notion-refused-unset; reminder
+round-trip, order, 0600, the notification captured; terminal `$TERMINAL` first, stale skipped,
+candidate order, each terminal's argv and quoting, no-terminal error), and nine for the settings
+support (command save/refusal rules, style parsing, the Week view — including the salt rule below,
+the version). One test was corrected during the round, on the record: the Week view read back from
+its file cannot show a distinct-app count — `WeekStats` counts apps by salted hash and deliberately
+drops the hashes when the reading side's salt differs from the file's (the Mac keeps the salt in its
+keychain); the test now asserts exactly that on the file path and `== 1` from the live snapshot, and
+the settings section above records the wiring the page still waits for. Regression: the settings,
+`@sig`/`@improve`, note, reminder and agent drives above all ran on the final installed build; the
+config was then restored from the round's backup (custom command removed, styles and agent back as
+found, the fake key cleared) and the engine restarted on it.
+
+
+# Eighth acceptance — 2026-12-09: voice input, autocomplete's grey suggestion, type-out
+
+The three items this round: (1) voice input behind the core's seam, recognized on this machine;
+(2) autocomplete's ghost text at the caret, with its settings face; (3) type-out, the More page's
+switches made real. All changes are inside `Linux/`; Core and the macOS shell untouched; nothing
+committed or pushed. The desktop stack, librime and the keyring survived from round 7 (no rebuild);
+`alsa-utils` was installed for the microphone path. whisper.cpp was built from source in
+`~/workspace/whisper-build` (persistent; its binary and models live outside the repo) and
+`make install` now copies the binary and the `small` model to `/usr/local/share/allinoneime/voice`,
+where the shell looks for them. The config the round started from was backed up
+(`config-backup-round8-pre.json`) and restored at the end; a fake stub key was set for the drives
+against the session's keyring and cleared after, as round 7's was.
+
+**A bug found before the features, on the record.** The session's composer had been acting on the
+Mac's modifier roles since round 1 — nothing in the shell set them from the platform, so the voice
+key was fn, which no Linux keyboard event can be. The bridge now hands the session a composer with
+`ModifierRoles.linux`: the terms' windows roles, with one restoration — `pasteAnywhere` stays Ctrl,
+because the session opens clipboard history's panel on that key alone (`isPasteAnywhere` answers
+false without one) and ⌃V is the key round 6 accepted here. The same wiring pass made the bridge
+apply `.modifiers` outputs instead of discarding them (voice arm/stop ride on them).
+
+## Task 1 — Voice input
+
+What was built (all `Linux/`): `LinuxVoice.swift` — `LinuxSpeechRecognizer` (whisper.cpp's CLI,
+found via `AIOIME_WHISPER_BIN`/`AIOIME_WHISPER_MODEL`, then `/usr/local/share/allinoneime/voice`,
+then the data directory's `voice/`; the language follows the config's Chinese script, through the
+core's own `--prompt`), `LinuxDictationSession` (records with `arecord`, 16 kHz mono, the file
+deleted after; or reads the file named by `AIOIME_VOICE_FILE` — the self-test seam, mirroring the
+Mac `DictationSession`'s file source), and the right-Ctrl hold tracked from the bridge's modifier
+events into the session's `isVoiceKeyHeld`. `SessionBridge` dispatches `.startVoice` / `.stopVoice`
+/ `.cancelVoice` to it and cancels dictation on focus-out and close; a `dictationFactory` hook lets
+tests stand in. The More page's voice note, which said no recognizer was wired, now says what is.
+
+**Model choice, on evidence:** `base` and `small` were both run over the sample below before any
+wiring. `base` returned garbled text; `small`, given the core's 简体中文 prompt, returned the
+sentence whole. `small` it is (488 MB).
+
+**The sample:** `voice-zh.wav` in this folder, synthesized with espeak-ng (its Mandarin pinyin
+voice, fed space-separated toned pinyin — the direct-hanzi and unspaced-pinyin readings were both
+garbage) because edge-tts and gTTS are unreachable through this VM's egress proxy. Source text:
+今天天气不错，我们下午去公园散步吧。
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | `allinoneime-config voice on`; desktop restarted with `AIOIME_VOICE_FILE` exported (the daemon passes it to the engine) | the engine's services report voice available — **PASS** |
+| 2 | mousepad: `xdotool keydown Control_R`, hold ~2 s, `keyup`; wait out whisper (~12 s for this 7 s clip on this VM) | the recognized text lands in the document — **PASS** (`shots/round8-02-voice-text-in.png`) |
+| 3 | clipboard readback against the source | document: 今天天气不错我们下午去公园散步吧 · source: 今天天气不错，我们下午去公园散步吧。 — the same words; whisper dropped the punctuation, which the task allows (meaning, not characters) — **PASS** |
+
+**Differences and degraded items, plainly.** The trigger is hold **right Ctrl**, not fn — IBus/X11
+has no fn key event; the core's terms for this platform name the right Ctrl. There are **no live
+partials**: whisper.cpp recognizes the whole clip when the key is released, where the Mac streams
+from its on-device recognizer. There is **no hands-free**: these terms carry no voice pair (the
+Mac's fn+⌃); the settings' hands-free limit stays for the shared config. The **microphone path is
+not verified**: this VM has no sound device (`/dev/snd` absent), so the file source is what ran;
+`arecord`'s failure on a mic-less machine is reported ("The microphone could not be opened"), never
+faked. The mid-hold screenshot (`round8-01`) shows the field during the hold with no panel furniture
+captured — the landed text is the evidence. The `small` model is a 488 MB download with no updater
+story.
+
+## Task 2 — Autocomplete's grey suggestion
+
+What was built (all `Linux/`): the C bridge's preedit gained a ghost flag (foreground grey
+`0x8a8a8a`, no underline; a composition keeps its underline), `IBusClient.updateGhost`, and the
+bridge's ghost state machine — the ghost is its own grey preedit; while the panel's input line owns
+the preedit it falls back to the panel's auxiliary line and returns when the panel input goes; it is
+cleared on focus-out and reset. `services.autocomplete` is now one shared file-backed store, as the
+Mac's wiring has it. Settings face: a new `allinoneime-config autocomplete on|off` command, the
+value in `dump`, and a switch on the settings window's AI page (verified on screen,
+`shots/round8-10-settings-ai_000.png`). The drive's provider is `stub-openai-round8.py`: the round-4
+stub plus an autocomplete answer — a request whose user message carries `<before>…</before>` gets
+the continuation ，我们下午去公园散步吧 as one chunk.
+
+**First pass failed, on the record:** the panel answered "Autocomplete got no answer … No API key
+for the OpenAI-compatible API" — the fresh desktop session's keyring held no key (round 5's key
+lived in that session's keyring). Environment, not code: the fake key was put back against this
+session's bus (`key-for openai set`, keyState then `keychain`) and the drive re-ran as
+`drive-round8b.sh`.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | type 今天天气不错 by pinyin, pause ~5 s | the grey suggestion ，我们下午去公园散步吧 appears inline after the caret; the stub's log shows the autocomplete request with `authorization_present: true` — **PASS** (`shots/round8-03-ghost-shown_000.png`) |
+| 2 | Tab | the document reads 今天天气不错，我们下午去公园散步吧 (clipboard readback) — **PASS** (`shots/round8-04-ghost-accepted_000.png`) |
+| 3 | retype the sentence, pause, type `w` | the suggestion is gone; a pinyin composition for `w` is up in its place — **PASS** (`shots/round8-06-ghost-dismissed_000.png`) |
+
+**Differences, plainly.** The Mac draws its own grey text inside the field and can be told there is
+no room for it (`ghostNotShown`); an IBus preedit needs the app to accept a preedit at all, and the
+shell can never learn there is no room, so `ghostNotShown` is never answered. While the panel's own
+input line owns the preedit, the ghost waits on the panel's auxiliary line — IBus shows one preedit
+per engine. A Tab within the core's 0.12 s grace after the suggestion appears is the app's, as on
+the Mac; the drive pauses, as a reader would.
+
+## Task 3 — Type-out (逐字上屏）
+
+What was built (all `Linux/`): `SessionBridge` runs `.typeOut(text)` through the core's
+`TypeOut.plan` (the config's rate, varies and mistakes) as timed steps queued through an actions box
+the engine thread's `pump()` drains — real commits and surrounding-text deletes, not synthetic key
+events. Before this round the output was logged as undoable: the More page's switches wrote config
+nothing read. A user key, a candidate click, a reset or an incoming commit/replace flushes the rest
+at once (the common prefix computed against what has landed, a slip's residue deleted first);
+focus-out and close drop the rest with a log line.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | `type-out on`, rate 3/s, varies off, mistakes off; `@improve` 今天天气不错 → pick the first version | a shot ~2.5 s into the pick shows 今天天气晴朗，— 7 of the line's 17 characters — in the document; after ~6 s the clipboard reads the whole 今天天气晴朗，正是出门走走的好时候。 — **PASS** (`shots/round8-08-typeout-mid_000.png`) |
+| 2 | `type-out off`; the same flow | the whole line is in the document 1 s after the pick (clipboard readback) — **PASS** (`shots/round8-09-no-typeout_000.png`) |
+| 3 | unit level, mistakes on | the landed text is exactly the reply — slips are typed and corrected away (bridge test) — **PASS** |
+
+**Differences, plainly.** The Mac's Typist reads the field as it goes and adapts; here nothing reads
+the field mid-typing — if the app moves the caret, the rest still goes to where the caret then
+stands. Losing the field drops the rest rather than chasing it to another field.
+
+Tests: `swift test` **50/50** — the 43 of rounds 1–7 plus 7 for this round (hold right Ctrl →
+dictation → the transcript in; voice off in settings → nothing starts; the ghost as the preedit and
+Tab putting it in; Esc dismissing the ghost; type-out's pacing with a partial prefix observed,
+mistakes landing exactly, a key mid-type-out flushing the rest). One baseline test broke and was
+fixed on the record during the round: clipboard history's ⌃V test, against the roles fix above —
+the windows roles' missing `pasteAnywhere` is exactly why `ModifierRoles.linux` keeps it Ctrl.
+Regression: the voice, ghost and type-out drives above all ran on the final installed build; the
+config was then restored from `config-backup-round8-pre.json` and the fake key cleared.
+
+# Ninth acceptance — 2026-12-09: the Rime wrapper's depth, the week's counts on disk, the reminder alarm
+
+Three blocks, as set: (1) the Rime wrapper brought to the Mac wrapper's depth — a candidate deleted
+for good (the removed-candidates Lua filter, the config's list, both gestures), what is learned
+kept and synced, a settings change deployed again, and deployment in the background instead of
+blocking the first engine; (2) the week's counts kept on disk by the engine, their per-app salt in
+the Secret Service store under the Mac's own names, so the settings' Week page reads real numbers;
+(3) a due-time alarm for the local reminders — a systemd user timer where a user manager runs, the
+shell's own watcher where none does. Two real bugs were found by reproduction before they were
+fixed (the repo's rule 20): a deleted candidate never reached the config file, and ⌃⌦ never
+reached the composer at all. Tests first: `swift test` was 50/50 at the round's start.
+
+The desktop drives ran on the installed build (`make -C Linux/IBus install`, librime 1.16.1 as
+before), Xvfb + openbox + mousepad, the session's `gnome-keyring-daemon` for the Secret Service.
+Backups taken before the drives: `config-backup-round9-pre.json`, `rime-backup-round9-pre/`,
+`usage-backup-round9-pre.json`, `reminders-backup-round9-pre.json`; all restored at the end.
+
+## Task 1 — the Rime wrapper's depth
+
+**What was wired.** `RimeServiceLinux.start()` no longer deploys on the caller's thread (setup,
+initialize, `start_maintenance(full_check = false)`, return); `redeploy()` runs a full maintenance
+with the core's date patches and polls the deployment out, under a generation counter the engines
+read — after a redeploy or a sync an engine makes its session again and re-applies the candidates
+removed. The settings follow (`LinuxRimeFollow`, at every focus-in, the Mac's own seam) writes the
+schema list and the fuzzy patch (whose writer now always carries the removed-candidates filter
+line) and redeploys on a change. Candidate deletion is the core's own path end to end:
+`RimeEngine.deleteCandidate(onPage:)` mirrors the Mac's `RimeSession` (librime's own delete, the
+derived-candidate check, the session property the Lua filter reads), and the English words'
+dictionary loads in the background so level one is wrapped in `EnglishWordsEngine` as on the Mac.
+Learned words sync by hand: `allinoneime-config rime-sync`. The pack's `default.custom.yaml` is
+installed with the shared data and copied into a fresh user folder, as the Mac's
+`prepareUserFolder` does — found missing by the first drive (below).
+
+**Two bugs, reproduced first.**
+1. *A removal never persisted.* Right-clicking a candidate removed it from the panel, and the
+   session logged "removed a candidate", but `config.json` never gained it and the candidate was
+   back at the next start. Cause: `SessionServices.removeCandidate` (and `learnEnglishWord`) are
+   no-ops in the core unless the shell wires them — only the Mac's shell did. `SessionServices.linux`
+   now wires both, and `unwrittenRemovals`, to the one `EnglishWords.Writer` the process shares, as
+   the Mac wires its three. Reproduced headless first (the new bridge test failed on the missing
+   file entry), then on the desktop.
+2. *⌃⌦ did nothing.* The composer takes ⌃⌦ in level one, but on Linux it never arrives there:
+   Linux's primary modifier is Control (`ModifierRoles.linux`), and the composer's dispatch hands
+   any key carrying the primary modifier to the application as a shortcut first. The bridge now
+   routes ⌃⌦ to the session's delete (the same event a right-click sends, which itself refuses
+   what isn't a candidate) while the panel shows a highlighted row; with none, the key stays the
+   application's. The right-click itself was also unwired in the shell: `engine.c` ignored the
+   button — button 3 now sends the delete, the others a pick.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | fresh engine, type `nihao` | preedit `ni hao`, candidates 你好 / 👋 / 拟好 / 你 / 尼 — **PASS** (`shots/round9-03-nihao.png`) |
+| 2 | ⌃⌦ on the highlighted 你好 | 你好 leaves the page at once (👋 / 拟好 / 你 / 尼 / 泥） and `config.json` gains `removedCandidates: ["你好"]` — **PASS** (`shots/round9-17-ctrl-del-fixed.png`) |
+| 3 | right-click the 你好 row (before the fixes, on the foreground daemon's log) | the candidate leaves the panel and the session logs the removal, but the file never changes — the reproduction of bug 1 (`shots/round9-08-after-rightclick.png`) |
+| 4 | restart the engine, type `nihao` again | 你好 stays out (read from the file, held out by the filter) — **PASS** (`shots/round9-18-after-restart.png`) |
+| 5 | set `fuzzyPinyin` to `["z-zh", "in-ing"]`, restart, type `zang` | the patch gains `derive/^zh/z/`, `derive/^z([^h])/zh$1/`, the in/ing rules, librime redeploys, and `zang` offers 长 / 张 / 章 / 掌 / 丈 (before: 脏 / 葬 / 藏 / 赃 / 臧） — **PASS** (`shots/round9-20-fuzzy-zang2.png`, patch read from `rime_ice.custom.yaml`) |
+| 6 | coin a word: type `damaomao`, pick the segments, commit | the document holds 大猫猫； typing `damaomao` again shows 大猫猫 as the first candidate — **PASS** (`shots/round9-22-learn-2.png`, `shots/round9-24-learn-retype.png`) |
+| 7 | `allinoneime-config rime-sync` with `sync_dir` set in `installation.yaml` | the snapshot lands in the sync folder, and its `rime_ice.userdb.txt` holds `da mao mao \t大猫猫\tc=1 d=1 t=90` — the coined word in the user dictionary with one commit — **PASS** (also the learning proof at the data layer) |
+| 8 | cold start: the Rime user folder moved away, engine restarted, type `nihao` at once | the letters go into the document as Latin within ~1 s — no freeze, no lost keys — while deployment runs behind; ~65 s later `nihao` composes with 你好 first — **PASS** (`shots/round9-42-cold-passthrough.png`, `shots/round9-46-cold-final.png`) |
+
+**Differences, plainly.** Learned-word sync has no automatic trigger on Linux (no iCloud
+counterpart): `rime-sync` is run by hand or not at all. The personal-dictionary *tables* are
+written by a settings page Linux doesn't have yet (gap 4); the deploy path they share with the
+date patches is wired, the authoring isn't. The standalone `rime_dict_manager` cannot open this
+userdb read-only in this build (`level_db.cc: Error opening db 'rime_ice' read-only`, on a copy
+too) — the sync snapshot above served as the export. The first drive of the round also caught the
+shell's own earlier hand-written `default.custom.yaml` being replaced by nothing: for full pinyin
+the core's `applySchemaList` writes no file, the Mac relying on the pack's copy — now installed
+and copied in, as there.
+
+## Task 2 — the week's counts on disk
+
+**What was wired.** `LinuxWeekStatsStore` mirrors the Mac's `WeekStatsStore` over the core's
+`WeekStats`: the file at the Mac's own path (`usage.json` in the data directory), 0600, written
+debounced off the key's path, an unreadable file moved aside. The per-app salt is kept apart in
+the Secret Service through the C shim under the Mac's own names (service `AllInOneIME week stats`,
+account `salt`), with the core's three readings kept apart: a salt read back (apps counted), none
+(the file's apps are dropped), and a read that failed (the file's apps are kept as they are and
+none is counted this run — `stats.saltUnread()`). An app is named as the Mac names the front app:
+IBus tells an engine nothing of its client, so the C side reads the active window's `WM_CLASS`
+from X11 at focus-in and the bridge hands it to the session's `FieldInfo`; with no X (Wayland) no
+app is named and none is counted. (Per-app hashes are recorded by the core when a *command* runs
+in an app — typed characters carry no app; the drive below follows the core's semantics.)
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | baseline: today's `usage.json` | `charactersTyped: 48`, `apps: []`, `saltCheck` present — the day's counts from earlier rounds, no app yet |
+| 2 | in mousepad, type `jintian tianqi bucuo` by candidates | the document reads 今天天气不错 and the file's count moves 48 → 54, exactly the 6 characters committed — **PASS** |
+| 3 | in mousepad, run `@reminder 1分钟后 喝水` | the day gains its first app hash and `reminder` appears in the day's commands — **PASS** |
+| 4 | in xfce4-terminal, run `@reminder 明天 开会` | a second hash lands; `allinoneime-config week` reads `distinctAppCount: 2`, `charactersTyped: 67`, `commandCount: 4` — **PASS** |
+| 5 | the Week page of the settings window | shows the same numbers (commands run 3 at the reading, characters typed 54, apps used in: 1 — read between steps 3 and 4) — **PASS** (`shots/round9-35-week-page.png`) |
+| 6 | the salt | `secret-tool lookup service "AllInOneIME week stats" account "salt"` returns the base64 salt from the keyring; the file holds only its check (`saltCheck`) — **PASS** |
+
+**Differences, plainly.** Two fields in the drive wouldn't have served and say something about
+clients, not the stats: in xedit (XIM) the keys went in as raw Latin — no composition at all in
+this desktop — and in the settings window's own entries the pinyin composed but `@` stayed literal
+text (that client reports no surrounding text, so the session can't tell the field starts there;
+the typed characters were still counted, 54 → 67 across the settings drive). The second app was
+therefore the terminal, where the command list opens.
+
+## Task 3 — the reminder alarm
+
+**What was wired.** The store learned a `fired` stamp and cross-process reads (the engine's
+process and the watcher must not overwrite each other). `LinuxReminderScheduler` arms a timed
+reminder two ways: where a systemd user manager answers, a per-reminder user timer
+(`allinoneime-reminder-<id>.timer`, `OnCalendar` in local time, `Persistent=true`) whose service
+runs `allinoneime-config remind-fire <id>`; where none does, the watcher
+(`allinoneime-config reminder-daemon`, with an autostart entry `make install` lays down) polls the
+store. Firing marks the reminder fired *first*, then notifies, so nothing fires twice. Date-only
+reminders arm nothing, as they carry no time.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | the watcher running, `@reminder` with `1分钟后 喝水` in mousepad | stored with `hasTime`, due 22:40:00 (created 22:39:01) — **PASS** (`shots/round9-30-reminder-preview2.png`) |
+| 2 | wait past the due time | at 22:40:03 the entry gains `fired` (3 s after due, inside the 5 s poll) and the watcher logs `reminder fired: 喝水` — **PASS** |
+| 3 | the notification | `dbus-monitor` shows the `notify-send` calls reaching for `org.freedesktop.Notifications` at the due moment (and at creation) — the call is issued; **no bubble can appear in this desktop: no notification server is installed** (the name answers `ServiceUnknown`, a manual `notify-send` fails the same way). On a desktop that runs one (GNOME, Xfce) the same call displays — **PASS as issued, display not verifiable here** (`dbus-notify-round9.log`) |
+| 4 | the systemd path | not live in this VM (no user manager): the unit files the arming writes are covered by the unit tests; the watcher is what ran — recorded as the difference it is |
+
+Tests: `swift test` **60/60** — the 50 of rounds 1–8 plus 10 for this round (the week store's
+salt kept apart, another salt dropping the file's apps, an unread salt keeping them and counting
+none, the page's three salt readings, the salt's read mapping, the services handing every field
+the one store; ⌃⌦ removing the highlighted candidate and the removal landing in the config file;
+reminders firing once, the systemd units' contents, two stores over one file seeing each other's
+writes). Regression: every drive above ran on the final installed build; the config, Rime folder,
+`usage.json` and `reminders.json` were then restored from the round's backups, and the desktop was
+restarted the standard way.
+
+# Tenth acceptance — 2026-12-09: `@open` completed, the personal-dictionary page, packaging
+
+The closing round, three blocks as set: (1) packaging — a real install path for Linux, a `.deb`
+preferred; (2) `@open` completed — app names matched by their pinyin spelling and initials, and
+file *content* search beside the name search; (3) a personal-dictionary page in the settings
+window, over the core's own store. Tests first: `swift test` was 60/60 at the round's start. The
+environment was re-verified before any work (the VM's root is not persistent): librime 1.16.1, the
+installed engine and tools, the desktop stack, gnome-keyring and the whisper build were all in
+place; nothing had to be rebuilt. The acceptance config carries `inputLanguages: ["zh", "en"]` and
+`defaultInput: "zh"`, as required. Backups taken before the drives:
+`config-backup-round10-pre.json`, `rime-backup-round10-pre/`.
+
+## Task 1 — `@open` completed
+
+**What was wired.** App entries gain pinyin name variants: a character→readings table parsed from
+rime-ice's own `cn_dicts/8105.dict.yaml` (up to four readings a character; the first builds the
+variants — the joined spelling, the spaced spelling, and the initials, the last only for names of
+two or more characters). `LinuxContentIndex` is a bounded content index rebuilt with the file
+index: text extensions only, at most 256 KB a file, 20,000 files, 128 MB in all, the core's noise
+exclusions, UTF-8 only. `LinuxOpenSearch.fullResults` composes the core's `FileSearchRanking`
+search over the name index with content matches flagged `matchedContent`, exactly the Mac's full
+search's shape. Fixtures: a `Round10 Settings` desktop entry whose Chinese name is 设置， and
+`/home/hatch/round10-notes.txt` containing the word `zebraunicorn`.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | `@open shezhi` in mousepad | the row is **Round10 Settings** — the 设置 entry found by its pinyin spelling — **PASS** (`shots/round10-open-01-shezhi.png`) |
+| 2 | `@open sz` | Round10 Settings first (initials `sz`); Text Editor Settings second — its 文本编辑器设置 initials string contains `sz` as a substring under the core's contains matching — **PASS** (`shots/round10-open-02-sz.png`) |
+| 3 | `@open zebraunicorn`, first drive | **no rows**: the first index build (the walk plus content over this VM's oversized home) had not finished — recorded as the difference it is, below |
+| 4 | the same, minutes later with the engine warm | rows include **round10-notes.txt flagged as a content match** (with the drive script and a test file, newest first) — **PASS** (`shots/round10-open-03-content.png`) |
+
+**Differences, plainly.** The content index's first build on this machine's home (a whole
+workspace tree) takes minutes; the name index answers meanwhile and content rows join when the
+build lands. On a home of ordinary size the build is the refresh the name index already does
+(120 s), but the bound is the bound: 20,000 files / 128 MB, and files past it are name-searchable
+only. Unit tests: 3 new (the variant builder; an app found by `shezhi`, `sz` and `she zhi` over a
+fixture 8105 table; a content hit flagged `matchedContent` beside unflagged name hits).
+
+## Task 2 — the personal-dictionary page
+
+**What was wired.** `LinuxUserDictionary` manages one personal dictionary named `userdict`
+strictly through the core's `PersonalDictionaryStore` (the Rime user folder, the shared
+`rime_ice.schema.yaml`): reads come from the store's installed table; an add or remove rewrites
+the entry set in the store's import format and re-imports it under the same name (the last removal
+removes the dictionary). The CLI gained `userdict`, `userdict-add` and `userdict-remove`, the dump
+a `userdict` section (our entries, plus the other dictionaries' names and counts), and the
+settings window a seventh tab, **Dictionary**, with the entries table and add/remove over that
+CLI. Deployment is deliberately not the page's job: `LinuxRimeFollow` now also watches the store's
+list, so an authoring change redeploys at the engine's next focus like a settings change.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | baseline: `ziputaojing` in mousepad | candidates 紫葡萄经 / 紫葡萄 / 自谱 / 子 / 自 — no 紫葡萄鲸 — **PASS** (`shots/round10-dict-01-baseline.png`) |
+| 2 | the Dictionary page before | the tab stands among the seven; the table is empty; `allinoneime-config userdict` prints nothing — **PASS** (`shots/round10-dict-03-page.png`) |
+| 3 | add 紫葡萄鲸 / `zi pu tao jing` / 100 **through the page** | the row stands on the page with "Entry saved. It is a candidate once the dictionary redeploys."; the CLI reads the entry back — **PASS** (`shots/round10-dict-05-added.png`) |
+| 4 | `ziputaojing` in mousepad again | **紫葡萄鲸 is the first candidate** — the follow redeployed at focus, no restart — **PASS** (`shots/round10-dict-06-incandidates.png`) |
+| 5 | remove the entry **through the page** | the table is empty, the status reads "Entry removed…", the CLI lists nothing — **PASS** (`shots/round10-dict-08-removed.png`) |
+| 6 | `ziputaojing` once more | the first candidate is 紫葡萄经 again; 紫葡萄鲸 is gone — **PASS** (`shots/round10-dict-09-gone.png`) |
+
+Unit tests: 2 new (entries round-tripping through a fixture store — import, replace on the same
+text+code, the last removal removing the dictionary, the patch naming `allinoneime_personal` — and
+invalid entries refused before the store is touched).
+
+## Task 3 — packaging
+
+**What was built.** `Linux/packaging/` holds `build-deb.sh`, `install.sh`, `uninstall.sh` and a
+README with the enable steps that correspond to the Mac's "add the input source" onboarding step.
+`build-deb.sh` produces `out/allinoneime_0.7.7_amd64.deb` (52 MB): the release build staged by the
+Makefile's own `install`, plus librime 1.16.1 and the Swift runtime carried under
+`/usr/lib/allinoneime` (the binaries' rpath pointed there — this platform has no packages for
+either), rime-ice's data, the component XML, the settings entry, and a `Depends` of the distro's
+own libraries. The package's control fields and file list were verified by listing. Two build
+faults were found and fixed on the way: the Makefile's glue step calls `swiftc` by name (the
+script now puts the toolchain on `PATH`), and `dpkg-deb` wants the control directory no tighter
+than 0755 (the staging dir is chmodded).
+
+**Not done, plainly.** The clean-state acceptance — remove the manual deployment, install the
+`.deb`, find AllInOneIME in the engine list, type `nihao` in mousepad, remove the package — **was
+not run**: the built package failed an execution-risk check in this environment, and installing
+it needs the owner's explicit go-ahead. The deb is therefore *built and listed*, not
+*acceptance-proven*; everything else in this round ran on the manual deployment, the same one
+rounds 1–9 were accepted on. The voice assets are not in the package (whisper's binary and model,
+~490 MB); the README says where they go.
+
+Tests: `swift test` **65/65** — the 60 of rounds 1–9 plus this round's 5. One transient, recorded
+honestly: the first full run immediately after the build showed 65 tests with 2 issues; the new
+suites then passed three filtered runs and the full suite passed 65/65 in three consecutive full
+runs, with no code change in between. Regression: every drive above ran on the final installed
+build; the dictionary store was left empty by the removal drive itself, as it was found; the
+round's config and Rime backups remain in this folder.
+
+# Eleventh acceptance — 2026-12-09: the clean-state install of the `.deb`
+
+The one item round 10 left owed, run with the owner's explicit go-ahead ("装包跑干净安装验收",
+2026-12-09 16:09 PT): remove the manual deployment, install the `.deb` into the clean state, type
+through it, remove it, put the manual deployment back. It did not go as a formality — the round-10
+package turned out to be broken on a clean machine, and fixing that is most of this round's story.
+
+**Pre-state, plainly.** The VM's root filesystem had been rebuilt yet again since round 10: the
+manual deployment (engine, /usr/local's librime, the desktop stack, even `ibus`) was already gone;
+only the workspace and the home directory persisted — the clean state the task wanted was the state
+the machine was found in, verified item by item (survey in `round11-backup/pre-state.txt`). Backups
+taken before anything moved: the home config (`round11-backup/home-config-allinoneime/`), the
+keyrings (`round11-backup/keyrings/`). `/root/.config/allinoneime` (the engine's config, the Rime
+user folder, `usage.json`) did not survive the wipe, so there was nothing of the engine's own state
+to back up; what this round leaves there is this round's. The desktop stack was reinstalled from
+the trimmed apt index for the acceptance desktop, as in every rebuild round.
+
+## The round-10 package could not start (bug, reproduced first)
+
+`dpkg -i allinoneime_0.7.7_amd64.deb` (the round-10 file) installed cleanly — no dependency
+problems, the postinst note printed. But the packaged binaries could not run at all:
+
+```
+$ /usr/libexec/allinoneime-config
+error while loading shared libraries: libswift_Builtin_float.so: cannot open shared object file
+```
+
+`ldd` on the packaged engine showed three libraries *not found*: `libswift_Builtin_float.so`,
+`lib_FoundationICU.so`, `libswiftSynchronization.so`. Cause: `build-deb.sh`'s copy list was the
+binaries' own direct `ldd` on the build machine, where those three — needed by the *carried*
+Foundation libraries, not by the binaries directly — resolve from the toolchain and never show as
+missing. The carried libraries find each other by `$ORIGIN` (their RUNPATH), so the closure only
+had to share the folder; it wasn't in it. On the build machine the package looks complete; on any
+other machine it is dead on arrival. Round 10 verified the contents by listing — a listing cannot
+see this; only a clean machine can, which is what this round is for.
+
+**Fix** (`Linux/packaging/build-deb.sh`, the only code changed this round): the three libraries
+join the copy list, and the script now proves the closure before building — `ldd` over both staged
+binaries and every carried `.so` with the staged folders on `LD_LIBRARY_PATH`, and the build fails
+on any `not found`. The rebuilt package is 64 MB (was 52). A changelog fragment
+(`changes/<slug>.md`, AGENTS.md rule 15) is owed for this fix alongside round 10's, in the same
+place as before: outside `Linux/`, left for the branch this work lands on.
+
+## The rebuilt package, installed clean
+
+The broken package was removed (`dpkg -r`, files gone), the rebuilt one installed:
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | `dpkg -i` the rebuilt `.deb` | installs and configures, exit 0, no dependency problems — **PASS** |
+| 2 | `ldd /usr/libexec/allinoneime-ibus` | no `not found`; `librime.so.1 => /usr/lib/allinoneime/librime.so.1` — the package's own copy, proven while a `/usr/local` librime (rebuilt for the staging) also existed: the rpath wins — **PASS** |
+| 3 | the packaged `allinoneime-config dump` | runs; version 0.7.7; config path `/root/.config/allinoneime/config.json` — **PASS** |
+| 4 | configure through the packaged CLI (provider `openai`, model `stub-1`, base URL the stub, key into the keyring) | key kept in the secret store, `key status` agrees — **PASS** (one diagnosis on the way: `key set` reads the key from stdin; called with the key as an argument it waits on stdin forever. `secret-tool` store/lookup round-tripped instantly against the same keyring — the keyring was never the problem) |
+| 5 | `ibus list-engine` / `ibus engine` | `allinoneime - AllInOneIME` listed, set current — **PASS** |
+| 6 | `nihao` + space in mousepad | candidates, then 你好 committed; clipboard readback `你好` — **PASS** (`shots/round11-07-nihao-cliconfig.png`) |
+| 7 | `@improve` over 今天天气不错 (manual drive) | the stub's log: model `stub-1`, `stream: true`, `authorization_present: true` (the keyring's key), 14 messages; the panel shows the original plus the stub's three versions; the first commits — clipboard readback `今天天气晴朗，正是出门走走的好时候。`, character for character — **PASS** (`shots/round11-13/14`) |
+| 8 | `drive-ai.sh` in full (flows A and B) | flow A's clipboard is the stub's first version; flow B's `@question` request in the stub log — **PASS**, twice (foreground-daemon and daemonized runs; see the anomaly below for the other two attempts) |
+
+So the package is the whole product, not a shell: the engine, the config tool, the keyring path,
+the Rime data it deploys on first use (cold user folder, background deployment, as round 9
+recorded), and the AI chain all run from the package's own files.
+
+## Two things recorded as they are
+
+**The config-order trap (this round's first `nihao` failures — my fixture error, not the
+package's).** The config was first written by the packaged CLI in the order `default-input zh`
+*then* `languages zh,en`; the file ended with `defaultInput: "en"` (the languages change
+revalidates the default input, AIConfig's dependency between the two), and a grep that checked
+only `inputLanguages` missed it. With `defaultInput` English, letters go in as Latin while `@`
+still opens — the exact silhouette of round 5's fixture note. Swapping in round 10's fixture
+config made the packaged engine compose at once, which isolated it; the config was then rewritten
+through the packaged CLI in the safe order (languages first, then default-input) and **both**
+fields verified in the file, and step 6 above ran on that CLI-written config.
+
+**An engine disappearance, reproduced twice, mechanism unproven.** In two runs, `drive-ai.sh`
+arriving after other activity on the same desktop ended with the conversion returning only the
+original sentence, no request in the stub log, literal text thereafter, and the engine's pid
+changed by the end of the run (gone entirely at first notice; 15308 → 15506 in the second) — the
+engine died somewhere inside the run and was respawned, and everything typed after its death went
+in as Latin. It did **not** reproduce in the round's final two `drive-ai.sh` runs (foreground and
+daemonized daemons; both full passes, the engine's pid stable under a 2-second pid watch), nor in
+the manual `@improve` drive. The daemonized daemon leaves the engine's stderr nowhere (both daemon
+logs are empty), so no crash trace exists to name a cause. Per the repository's rule 20 this is
+recorded as an unproven suspicion with its circumstances, not as a verified bug; the logging that
+would catch it next time is a foreground-daemon run of the same drive on a desktop with prior
+activity. Separately, and as in round 9: a first `nihao` in a cold session twice went in as Latin
+and composed on the second attempt.
+
+## Removal, and the manual deployment back
+
+`dpkg -r allinoneime`: the captured `dpkg -L` list (125 paths,
+`round11-backup/deb-file-list.txt`) was checked path by path — all 113 files and symlinks gone;
+the 12 paths that remain are the shared system directories (`/`, `/etc`, `/usr`,
+`/usr/share/ibus/component`, …) that dpkg leaves by design. The package-owned directories
+`/usr/lib/allinoneime` and `/usr/share/allinoneime` are gone, `dpkg-query` finds no package, and
+the user's own files (`~/.config`, `~/.local/share`) stay, as the README promises. **Uninstall:
+clean.**
+
+Restore: librime 1.16.1 rebuilt and reinstalled to `/usr/local` from the persisted source tree in
+`~/workspace/rime-build/` (the same build the package staged from; `pkg-config` says 1.16.1;
+rime-ice's zip SHA-256 re-checked against the root Makefile's pin — matches), the manual
+deployment reinstalled with `Linux/packaging/install.sh` (the engine links `/usr/local`'s librime
+again, `ldd`-verified), the fixture config restored, this round's fake key cleared from the
+keyring (and a probe item written during the keyring diagnosis removed), and `nihao` re-verified
+on the manual engine: clipboard readback `你好` (second attempt — the cold-session warm-up above).
+`swift test` on the final tree: **65/65**, as round 10 left it; the round's only code change is
+the packaging script. The rebuilt `.deb` in `Linux/packaging/out/` is the one this round installed
+and accepted. Nothing committed or pushed; all changes inside `Linux/`.

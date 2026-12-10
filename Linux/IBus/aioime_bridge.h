@@ -1,0 +1,73 @@
+/* The C ABI of the Linux shell's Swift library (Linux/Sources/AllInOneIMELinux/IBusBridgeC.swift declares the
+ * same): the IBus engine in this folder is a GObject subclass, a thing Swift cannot define, so it forwards key
+ * events and focus changes to the Swift bridge behind these calls, and does what the bridge answers through the
+ * callbacks it registers at `aioime_engine_create`. Strings are UTF-8; a string a callback is handed is valid only
+ * for the call. All calls happen on the engine's main thread. */
+#ifndef AIOIME_BRIDGE_H
+#define AIOIME_BRIDGE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef void (*AioimeCommitFn)(void *userdata, const char *text);
+/* `ghost` nonzero: autocomplete's suggestion, drawn grey after the caret instead of underlined. */
+typedef void (*AioimePreeditFn)(void *userdata, const char *text, int32_t cursor, int32_t visible, int32_t ghost);
+typedef void (*AioimeCandidatesFn)(void *userdata, const char *const *texts, const char *const *comments,
+                                   int32_t count, int32_t highlighted, int32_t visible);
+typedef void (*AioimeAuxiliaryFn)(void *userdata, const char *text, int32_t visible);
+typedef void (*AioimeDeleteSurroundingFn)(void *userdata, int32_t offset, int32_t count);
+typedef void (*AioimeWakeFn)(void *userdata);
+
+/* What main does first: the shell's platform, installed before anything reads it. */
+void aioime_shell_start(void);
+
+/* What main does as it ends (its bus disconnected): the question sessions' processes end with it. */
+void aioime_shell_stop(void);
+
+/* Makes an engine: the pointer to hand back to every other call here. `userdata` goes to every callback. */
+void *aioime_engine_create(void *userdata, AioimeCommitFn commit, AioimePreeditFn preedit,
+                           AioimeCandidatesFn candidates, AioimeAuxiliaryFn auxiliary,
+                           AioimeDeleteSurroundingFn delete_surrounding, AioimeWakeFn wake);
+/* Takes an engine down: its session ends, then it is let go. */
+void aioime_engine_destroy(void *engine);
+
+void aioime_engine_focus_in(void *engine);
+/* Focus, with the app the field is in as the engine could learn it (its window's class on X11);
+   NULL: not learned (a Wayland session, no window active). */
+void aioime_engine_focus_in_app(void *engine, const char *app);
+void aioime_engine_focus_out(void *engine);
+void aioime_engine_reset(void *engine);
+
+/* A key in the field: 1 when the session took it (IBus then keeps it from the application), else 0. `characters`
+ * is what the key types (ibus_keyval_to_unicode); NULL for no character. */
+int32_t aioime_engine_key(void *engine, uint32_t keyval, uint32_t keycode, uint32_t state, const char *characters);
+
+/* What was to go in once the key being answered was done, done now: called as the key callback returns. */
+void aioime_engine_flush_after_key(void *engine);
+
+/* A row of the candidate table clicked, by its index. */
+void aioime_engine_candidate_clicked(void *engine, int32_t index);
+
+/* A row of the candidate table right-clicked, by its index: the candidate on it is the one to
+   delete (the Mac's right-click on a row), where a click picks it. */
+void aioime_engine_candidate_deleted(void *engine, int32_t index);
+
+/* The field's text around the caret, as the client told it (`IBusEngine::set-surrounding-text`): `cursor`
+ * and `anchor` are its positions in `text`, in characters; `text` NULL: the client tells none now. */
+void aioime_engine_surrounding_text(void *engine, const char *text, int32_t cursor, int32_t anchor);
+
+/* What the field is for, as the client told it (`IBusEngine::set-content-type`): an IBusInputPurpose and
+ * its IBusInputHints, as they came. */
+void aioime_engine_content_type(void *engine, uint32_t purpose, uint32_t hints);
+
+/* The session's work's answers, handed in: called from the idle callback `wake` arranged. */
+void aioime_engine_pump(void *engine);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AIOIME_BRIDGE_H */

@@ -1,0 +1,6 @@
+{"argv": ["acp"], "cwd": "/root/.local/share/allinoneime/kiro-session", "env": {"CODEX_EXEC_SERVER_URL": null, "CODEX_HOME": null, "HOME": "/home/hatch", "ALLINONEIME_SESSION": null}, "fds": [49], "agent": null, "kind": "start", "pid": 12980, "t": 1796848177.1001716}
+{"line": {"id": 1, "jsonrpc": "2.0", "method": "initialize", "params": {"clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}}, "protocolVersion": 1}}, "kind": "in", "pid": 12980, "t": 1796848177.1005447}
+{"line": {"id": 2, "jsonrpc": "2.0", "method": "session/new", "params": {"cwd": "/root/.local/share/allinoneime/kiro-session", "mcpServers": []}}, "kind": "in", "pid": 12980, "t": 1796848177.1011684}
+{"line": {"id": 3, "jsonrpc": "2.0", "method": "session/set_mode", "params": {"modeId": "allinoneime", "sessionId": "sess_fake_1"}}, "kind": "in", "pid": 12980, "t": 1796848177.102657}
+{"line": {"id": 4, "jsonrpc": "2.0", "method": "session/prompt", "params": {"prompt": [{"text": "\u4eca\u5929\u5929\u6c14\u600e\u4e48\u6837", "type": "text"}], "sessionId": "sess_fake_1"}}, "kind": "in", "pid": 12980, "t": 1796848178.2354414}
+{"kind": "eof", "pid": 12980, "t": 1796848720.8617005}

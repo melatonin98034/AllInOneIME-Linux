@@ -1,0 +1,294 @@
+import AllInOneIMECore
+import CSecretService
+import Foundation
+
+/// The week's salt, kept apart from the counts as the core's rule asks (`WeekStats`): the Mac keeps it in its
+/// keychain; here it is the desktop's Secret Service, under its own service name, through the same C calls the
+/// API keys go through (`SecretServiceStore`). One item: the service below, the account `salt`, the salt itself
+/// base64, as the Mac's item holds it.
+public enum LinuxWeekSalt {
+    /// The salt item's service and account, the Mac's own names (`WeekStatsStore.saltService`, its account).
+    public static let service = "AllInOneIME week stats"
+    public static let account = "salt"
+
+    /// A read of the salt: the one kept, none kept (a first run, or one forgotten), or one that couldn't be
+    /// read (no keyring answers, a locked one) — three different answers, as the core keeps them apart
+    /// (`WeekStats.saltUnread` is only for the last).
+    public enum Read: Equatable, Sendable {
+        case held(Data)
+        case none
+        case unread
+    }
+
+    /// The salt as the Secret Service holds it now, through `backend` (the desktop's, by default).
+    public static func read(backend: Backend = .secretService) -> Read {
+        switch backend.read() {
+        case .error: return .unread
+        case .missing: return .none
+        case let .value(text):
+            // As the Mac reads its item: base64, and 32 bytes, else it is no salt it kept.
+            guard let data = Data(base64Encoded: text), data.count == 32 else { return .none }
+            return .held(data)
+        }
+    }
+
+    /// The salt read for a settings surface (the Week page): a caller with no session bus has no keyring to
+    /// ask, and asking libsecret then only fails slowly — it reads as `.none`, the page's counts read with a
+    /// salt of the page's own, as they did before the salt was kept here. In a session, the read is the
+    /// store's own: a held salt counts the file's apps, an unread one keeps them as they are.
+    public static func readForSettings(environment: [String: String] = ProcessInfo.processInfo.environment) -> Read {
+        guard let bus = environment["DBUS_SESSION_BUS_ADDRESS"], !bus.isEmpty else { return .none }
+        return read()
+    }
+
+    /// What a raw read of one item gives, behind a seam so a test can stand in for the keyring.
+    public enum RawRead: Equatable, Sendable {
+        case value(String)
+        case missing
+        case error
+    }
+
+    /// The Secret Service calls for the salt item, behind closures: a test's are a memory, the desktop's are
+    /// libsecret's. A write answers whether the item was kept; a delete, whether it is gone (none there is
+    /// gone enough).
+    public struct Backend: Sendable {
+        public var read: @Sendable () -> RawRead
+        public var write: @Sendable (String) -> Bool
+        public var delete: @Sendable () -> Bool
+
+        public init(read: @escaping @Sendable () -> RawRead, write: @escaping @Sendable (String) -> Bool,
+                    delete: @escaping @Sendable () -> Bool) {
+            self.read = read
+            self.write = write
+            self.delete = delete
+        }
+
+        /// The desktop's Secret Service, through `CSecretService` (0: done, 1: no such item, else an error).
+        public static var secretService: Backend {
+            Backend(
+                read: {
+                    var secret: UnsafeMutablePointer<CChar>?
+                    var error: UnsafeMutablePointer<CChar>?
+                    let status = aioime_secret_read(service, account, &secret, &error)
+                    if let error { aioime_secret_string_free(error) }
+                    guard status == 0, let secret else { return status == 1 ? .missing : .error }
+                    defer { aioime_secret_string_free(secret) }
+                    return .value(String(cString: secret))
+                },
+                write: { value in
+                    var error: UnsafeMutablePointer<CChar>?
+                    let status = aioime_secret_write(service, account, value, service,
+                                                     "The salt of this machine's week stats (apps are counted as its hashes)",
+                                                     "", "", &error)
+                    if let error { aioime_secret_string_free(error) }
+                    return status == 0
+                },
+                delete: {
+                    var error: UnsafeMutablePointer<CChar>?
+                    let status = aioime_secret_clear(service, account, &error)
+                    if let error { aioime_secret_string_free(error) }
+                    return status == 0 || status == 1
+                })
+        }
+    }
+}
+
+/// This machine's week stats on disk (`WeekStats`): the counts every field adds to, kept in the data
+/// directory's `usage.json` (`SettingsSupport.weekFileURL`, the settings page's file), readable by the user
+/// alone (0600, the platform's private write). The counterpart of the Mac's `WeekStatsStore`, piece for
+/// piece: the salt kept apart in the secret store (`LinuxWeekSalt`), never in the file (the file says only
+/// which salt, `WeekStats.kept`); a count changes memory and asks for a write, which lands a moment later
+/// on a queue of its own, so no key waits for it; a file that can't be read is moved aside, never written
+/// over; a salt the keyring has but can't read changes none of the apps kept and counts none this run.
+public final class LinuxWeekStatsStore: @unchecked Sendable {
+    /// The engine's one store: every field's services share its counts, as the Mac's fields share theirs.
+    public static let shared = LinuxWeekStatsStore()
+
+    /// The counts: `SessionServices.weekStats` in every field.
+    public let stats: WeekStats
+    public let fileURL: URL
+    /// How long a write waits for more counts (the Mac's own delay).
+    public static let delay: TimeInterval = 2
+
+    private let backend: LinuxWeekSalt.Backend
+    private let writes = DispatchQueue(label: "com.allinoneime.week-stats", qos: .utility)
+    private let state = Locked(initialState: (dirty: false, scheduled: false))
+    /// The salt in the keyring, as read there or last taken by it (nil: none, or one that couldn't be read);
+    /// on `writes` after init.
+    private var keptSalt: Data?
+    /// The salt the keyring last refused (`keep`): logged once.
+    private var refusedSalt: Data?
+    /// False while usage.json is a file that couldn't be read nor moved aside (`setAside`): never written
+    /// over, but by Forget All.
+    private var mayWrite = true
+
+    /// A store over `fileURL`, its salt kept through `backend` (a test's file and memory; the desktop's, the
+    /// data directory's file and the Secret Service).
+    public init(fileURL: URL = SettingsSupport.weekFileURL, backend: LinuxWeekSalt.Backend = .secretService,
+                now: @escaping () -> Date = { Platform.current.clock.now },
+                calendar: Calendar = WeekStats.defaultCalendar()) {
+        self.fileURL = fileURL
+        self.backend = backend
+        // The salt kept, if there is one (none: a new one, and the apps counted with the one lost start
+        // again). One the keyring has but couldn't read isn't lost: no other is made, the apps counted with
+        // it are kept as they are in the file, and none is counted this run (`WeekStats.saltUnread`).
+        var salt: Data?
+        var unread = false
+        switch LinuxWeekSalt.read(backend: backend) {
+        case let .held(data): salt = data
+        case .none: break
+        case .unread: unread = true
+        }
+        keptSalt = salt
+        stats = WeekStats(now: now, calendar: calendar, salt: salt)
+        if unread {
+            stats.saltUnread()
+            log("the secret store couldn't read the apps' salt: the apps counted before are kept as they are, none is counted until the input method starts again")
+        }
+        // What was kept: one of an earlier version, or that carries its salt, is written again soon in this
+        // one (the salt to the keyring first, then out of the file).
+        var again = false
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            do {
+                again = try stats.restore(from: Data(contentsOf: fileURL))
+            } catch {
+                setAside(error, day: WeekStats.key(now(), calendar: calendar))
+            }
+        }
+        stats.changed = { [weak self] in self?.scheduleWrite() }
+        if again { scheduleWrite() }
+    }
+
+    /// usage.json, which couldn't be read (`error`), moved aside as usage.json.unreadable-<day> (-2, -3 …
+    /// after it when that day has one already), so that nothing is written over it: counting starts again
+    /// beside it. One that can't be moved either stays as it is, and isn't written this run.
+    private func setAside(_ error: Error, day: String) {
+        let folder = fileURL.deletingLastPathComponent(), name = Self.asidePrefix + day
+        var (aside, number) = (folder.appendingPathComponent(name), 1)
+        while FileManager.default.fileExists(atPath: aside.path) {
+            number += 1
+            aside = folder.appendingPathComponent("\(name)-\(number)")
+        }
+        let why = error is WeekStats.LaterVersion ? "a later version's" : String(describing: type(of: error))
+        do {
+            try FileManager.default.moveItem(at: fileURL, to: aside)
+            log("usage.json couldn't be read (\(why)): kept as \(aside.lastPathComponent), counting starts again")
+        } catch {
+            mayWrite = false
+            log("usage.json couldn't be read (\(why)) nor kept aside: not written over, nothing counted is kept this run")
+        }
+    }
+
+    static let asidePrefix = "usage.json.unreadable-"
+
+    /// The counts written now if they changed (before the engine goes, and for tests), on the store's queue.
+    public func flush() {
+        writes.sync { try? writeIfChanged() }
+    }
+
+    /// Everything counted forgotten (Forget All): in memory before this returns, so that a count after it
+    /// is kept and a run that answers later isn't counted (`WeekStats.clearHistory`). Then on the store's
+    /// queue, after any write before it: the file deleted, those kept aside and the salt's item too, or the
+    /// file written with only what was counted since.
+    public func forgetAll() {
+        stats.clearHistory()
+        writes.async { [self] in
+            do {
+                try writeIfChanged(forgetting: true)
+            } catch {
+                log("usage.json couldn't be deleted or written after Forget All (\(String(describing: type(of: error))))")
+            }
+        }
+    }
+
+    private func scheduleWrite() {
+        let start = state.withLock { state -> Bool in
+            state.dirty = true
+            defer { state.scheduled = true }
+            return !state.scheduled
+        }
+        guard start else { return }
+        writes.asyncAfter(deadline: .now() + Self.delay) { [weak self] in
+            guard let self else { return }
+            self.state.withLock { $0.scheduled = false }
+            try? self.writeIfChanged()
+        }
+    }
+
+    /// On `writes`: what is counted now, if it changed since the last write (`forgetting`, Forget All's: in
+    /// any case). Nothing counted: no file and no salt kept. The salt goes to the keyring before the file
+    /// is written: one the file carries (a file of version 1's) leaves it once the keyring has it, not before.
+    private func writeIfChanged(forgetting: Bool = false) throws {
+        guard state.withLock({ state -> Bool in
+            defer { state.dirty = false }
+            return state.dirty
+        }) || forgetting else { return }
+        guard mayWrite || forgetting else { return }
+        do {
+            let (kept, salt) = try stats.kept()
+            if forgetting {
+                mayWrite = true
+                removeSetAside()
+            }
+            guard var data = kept else {
+                forgetSalt(always: forgetting)
+                if FileManager.default.fileExists(atPath: fileURL.path) { try FileManager.default.removeItem(at: fileURL) }
+                return
+            }
+            if let salt {
+                if keptSalt != salt { keep(salt) }
+                if keptSalt == salt, stats.keptApart(salt), let without = try stats.kept().data { data = without }
+            }
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Platform.current.files.writePrivate(data, to: fileURL)
+        } catch {
+            state.withLock { $0.dirty = true }  // tried again with the next count, or at `flush`
+            throw error
+        }
+    }
+
+    /// On `writes`: `salt` given to the keyring, in place of the one there (`keptSalt` once it took it; else
+    /// tried again with the next write). One it refuses is logged once, and the apps aren't counted for the
+    /// rest of the run (`WeekStats.countsApps`): no later run could read their hashes back (a salt the file
+    /// carries stays in it, `writeIfChanged`).
+    private func keep(_ salt: Data) {
+        guard backend.write(salt.base64EncodedString()) else {
+            stats.countsApps = false
+            if refusedSalt != salt {
+                refusedSalt = salt
+                log("the secret store didn't keep the apps' salt: the apps aren't counted until the input method starts again")
+            }
+            forgetSalt(always: false)
+            return
+        }
+        keptSalt = salt
+    }
+
+    /// On `writes`: the salt's item deleted (one is known to be there, or `always`: Forget All). One the
+    /// keyring keeps is logged, and deleted with the next write that keeps none.
+    private func forgetSalt(always: Bool) {
+        guard keptSalt != nil || always else { return }
+        if backend.delete() {
+            keptSalt = nil
+        } else {
+            log("the secret store didn't delete the apps' salt")
+        }
+    }
+
+    /// On `writes`: the files usage.json was kept aside as (`setAside`) deleted (Forget All).
+    private func removeSetAside() {
+        let folder = fileURL.deletingLastPathComponent()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names where name.hasPrefix(Self.asidePrefix) {
+            do {
+                try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            } catch {
+                log("\(name) couldn't be deleted (\(String(describing: type(of: error))))")
+            }
+        }
+    }
+
+    private func log(_ what: String) {
+        FileHandle.standardError.write(Data("allinoneime-linux: week stats: \(what)\n".utf8))
+    }
+}

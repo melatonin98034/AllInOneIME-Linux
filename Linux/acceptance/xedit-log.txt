@@ -1,0 +1,2 @@
+Warning: Cannot convert string "menu12" to type Pixmap
+Warning: Cannot convert string "xlogo11" to type Pixmap

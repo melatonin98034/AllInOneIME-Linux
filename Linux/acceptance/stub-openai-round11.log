@@ -1,0 +1,6 @@
+{"time": "00:21:38", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 1, "last_user_excerpt": "hi"}
+{"time": "00:29:04", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错"}
+{"time": "00:30:37", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错我们出去走走把"}
+{"time": "00:30:52", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 2, "last_user_excerpt": "今天天气怎么样"}
+{"time": "00:31:42", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错我们出去走走把"}
+{"time": "00:31:56", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 2, "last_user_excerpt": "今天天气怎么样"}

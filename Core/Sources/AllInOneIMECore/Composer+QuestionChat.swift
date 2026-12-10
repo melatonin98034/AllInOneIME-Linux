@@ -1,0 +1,266 @@
+import Foundation
+
+// MARK: - An @question conversation
+
+/// `@question` answered, what is typed is the next question, not a refine: the panel grows into a conversation of up to
+/// `questionRounds` rounds (`QuestionChat`). The rounds are kept in the refine plumbing: `refineRequest` is the first
+/// question, each of `refinements` an answer and the question typed after it, `result` the latest answer. ⏎ (and the
+/// action key) asks the question typed, and with nothing typed does nothing (`continueChat`); every round's answer can
+/// be picked (digits 1–5, ↑↓ then ⇧⏎, a click; the latest is selected), ⇧⏎ dropping a question half typed. Esc with
+/// nothing typed goes back a round. After the last round, or with ⌘⏎ at any round, the panel offers to go on in the
+/// coding agents installed (the one `@agent` hands to first), Claude, ChatGPT or Gemini, or to copy the conversation
+/// (`handoffChoices`, ⌥1–⌥9; `ChatHandoff`).
+extension Composer {
+    /// What a hand-off says near the caret, in the interface language.
+    public struct ChatMessages: Equatable, Sendable {
+        /// Opened on the web without the conversation in the address (too long, or Gemini): it's on the clipboard.
+        public var pasteIt: String
+        public var copiedConversation: String
+        /// Secure input is on: nothing is handed over (copying still works).
+        public var secureInput: String
+        /// The input method's session opened in Terminal, by its agent (`opened(_:)`).
+        public var openedSessions: [SessionAgent: String]
+
+        /// The input method's session on `agent` opened in Terminal.
+        public func opened(_ agent: SessionAgent) -> String { openedSessions[agent] ?? "" }
+
+        /// What a hand-off says in the interface language `language` (`InterfaceLanguage`).
+        public static func make(language: String) -> ChatMessages {
+            let t = InterfaceWords(language: language)
+            return ChatMessages(
+                pasteIt: t.tr("对话已复制到剪贴板：粘贴进去接着聊", "The conversation is on the clipboard: paste it"),
+                copiedConversation: t.tr("已复制对话", "Copied the conversation"),
+                secureInput: t.tr("系统安全输入已开启（密码框或锁屏），对话没有发出去",
+                                  "Secure input is on (a password field or the lock screen): the conversation wasn't sent"),
+                openedSessions: Dictionary(uniqueKeysWithValues: SessionAgent.allCases.map { agent in
+                    (agent, t.tr("已在终端打开输入法的 \(agent.shortName) 会话", "Opened the input method's \(agent.shortName) session in Terminal"))
+                }))
+        }
+
+        /// Made each time, as `ReplyMessages`' are.
+        public static var chinese: ChatMessages { make(language: "zh-Hans") }
+        public static var english: ChatMessages { make(language: "en") }
+    }
+
+    /// The results shown are an @question conversation (asked, or a saved one picked), up and answering or answered.
+    public var isQuestionChat: Bool {
+        guard activeCommand == .question, case .command(.question, _)? = refineRequest else { return false }
+        switch phase {
+        case .choosing, .translating: return true
+        case .idle, .drafting, .failed: return false
+        }
+    }
+
+    /// An @question conversation's answer is coming in, the first one too: the next question can be typed meanwhile
+    /// (`typesRefine`), and the answer goes on.
+    var chatIsAnswering: Bool {
+        guard isQuestionChat, case .translating = phase else { return false }
+        return true
+    }
+
+    /// The failure of the request running (not a refine's: `refineFailed`). An @question's first answer failing takes the
+    /// next question typed meanwhile with it, its pinyin too: there is no answer to follow up, and the failure shows as before.
+    func failing(_ message: String) -> Phase {
+        if chatIsAnswering {
+            if let engine, engine.snapshot().isComposing {
+                engine.clearComposition()
+                engineState = engine.snapshot()
+            }
+            refineText = ""
+        }
+        return .failed(message)
+    }
+
+    /// The conversation's rounds, oldest first, as the panel shows them: the first question as typed (the selection,
+    /// when nothing was), the latest answer as far as it has come (empty while asked). None outside one.
+    public var chatRounds: [QuestionChat.Round] {
+        guard isQuestionChat else { return [] }
+        let typed = sentText, first = typed.isEmpty ? selection?.text ?? "" : typed
+        return QuestionChat.rounds(first: first, turns: refinements, latest: result.versions.first?.text)
+    }
+
+    /// The rounds as they were sent: the first question with the selection and the screenshot it was about, if any.
+    var sentRounds: [QuestionChat.Round] {
+        guard case let .command(_, input)? = refineRequest else { return [] }
+        return QuestionChat.rounds(first: input, turns: refinements, latest: result.versions.first?.text)
+    }
+
+    /// The round the latest answer is of (1 for the first question).
+    public var chatRound: Int { refinements.count + 1 }
+
+    /// The last round `questionRounds` allows is answered: no more questions in the panel (no limit when the questions go
+    /// to the Claude session, `questionSession`).
+    public var chatAtLimit: Bool {
+        isQuestionChat && phase == .choosing && !questionSession && chatRound >= QuestionChat.rounds(questionRounds)
+    }
+
+    /// Where the conversation can go on is shown, in place of the next question's line: after the last round, or ⌘⏎.
+    public var showsHandoff: Bool { isQuestionChat && phase == .choosing && (chatAtLimit || handoffRequested) }
+
+    /// The answers, numbered from 1: what digits, ↑↓ and clicks pick (the latest can't be while it's coming in).
+    var chatChoices: [Choice]? {
+        guard isQuestionChat else { return nil }
+        let rounds = chatRounds
+        let latestComplete = result.versions.first?.isComplete ?? false
+        return rounds.enumerated().map { index, round in
+            Choice(label: String(index + 1), kind: .answer, text: round.answer, isComplete: index < rounds.count - 1 || latestComplete)
+        }
+    }
+
+    /// ⌘R on a saved answer asks it again, for a fresh answer: a single question as it was asked (`reaskQuestion`), a
+    /// conversation's latest question with the rounds before it. What was typed goes; the fresh answer takes the saved
+    /// one's place (`rememberAnswer`). Letters always start the next question.
+    func reaskSaved() -> [Effect] {
+        guard showsSavedAnswer, let entry = recalled?.entry else { return [] }
+        guard entry.thread.count > 1, let last = refinements.last else { return reaskQuestion() }
+        if let refusal = aiRefusal() { return [.notice(refusal), .showPanel] }
+        // Pinyin being typed goes (`convertComposition` on nothing left only reads the engine's state again).
+        if let engine, engine.snapshot().isComposing {
+            engine.clearComposition()
+            _ = convertComposition(engine)
+        }
+        refinements.removeLast()
+        result = last.answer
+        refineText = last.instruction
+        handoffRequested = false
+        return runRefine(fresh: true)
+    }
+
+    /// A saved question picked (`showSavedAnswer`): its rounds, to go on with; the latest answer is `result`. Its
+    /// session conversation reaches no web address, and has no web search (`SessionWeb.only([])`): the saved rounds
+    /// don't say what of their questions the user typed (a page's text, a command's output may be in one), so none of
+    /// their addresses is taken for typed; one typed in a follow-up may be read (`runRefine`).
+    func loadThread(_ entry: QuestionHistory.Entry, command: Command) {
+        let (first, turns, latest) = QuestionChat.turns(entry.thread)
+        refineRequest = .command(command, input: first)
+        refinements = turns
+        result = ConversionResult(versions: [CandidateLine(latest, isComplete: true)])
+        refineText = ""
+        refineError = nil
+        handoffRequested = false
+        questionConversation = QuestionConversation(web: .only([]))
+    }
+
+    /// Keys of an @question conversation before the refine line's (`handleRefineKey`). Esc, at any round: the panel
+    /// closes and nothing goes into the field, whatever is typed on the line (pinyin too), and while an answer comes in;
+    /// it never steps back a round, and the rounds answered stay in the recent questions (`rememberQuestion`), where the
+    /// conversation goes on. A saved answer picked from them (`showsSavedAnswer`) isn't one yet: Esc goes back to the
+    /// list at once, at any of its rounds (`backToDraft`). Space with nothing typed on the line does nothing: only ⇧⏎ inserts the answer (owner
+    /// 2026-11-15). ⏎ and ⇧⏎: `handleChatReturn`. Nil: not a conversation, or another key.
+    func handleChatKey(_ event: KeyEvent) -> Response? {
+        guard isQuestionChat else { return nil }
+        // ⌘V, ⌃V: the clipboard for the follow-up (a screenshot attached to it); ⏎ while it's read, ⌫ to take it away.
+        if let response = followUpPasteKey(event) ?? followUpAttachmentKey(event) { return response }
+        let modifiers = event.modifiers.subtracting(.capsLock)
+        // Esc with any modifier held closes as well (never the round back the line's Esc would take).
+        if event.key == .escape {
+            return .consumed(showsSavedAnswer ? backToDraft() : finish(committing: "", selection: .kept))
+        }
+        let plain = modifiers.isEmpty
+        if !plain { return handleChatReturn(event) }
+        // Space on an empty line (with something typed or pinyin, `handleRefineKey` has it).
+        if event.key == .space, refineText.isEmpty, !(engine?.snapshot().isComposing ?? false) { return .consumed() }
+        return handleChatReturn(event)
+    }
+
+    /// ⏎ and ⇧⏎ in an @question conversation: ⏎ goes on with it (`continueChat`), ⇧⏎ inserts the answer selected, a
+    /// question half typed (its pinyin too) dropped. Nil: not a conversation, or another key.
+    private func handleChatReturn(_ event: KeyEvent) -> Response? {
+        guard isQuestionChat, event.key == .enter || event.key == .keypadEnter else { return nil }
+        switch event.modifiers.subtracting(.capsLock) {
+        case []: return .consumed(continueChat())
+        case .shift: return .consumed(commitChoice(at: highlighted))
+        default: return nil
+        }
+    }
+
+    /// ⏎ in the conversation, and the action key: it goes on. The question typed (its pinyin converted first) is asked
+    /// as the next round (`runRefine`: at the last round, or with where it can go on shown, these are shown and it stays
+    /// for the hand-off); with nothing typed nothing is inserted and the panel stays. While an answer comes in, the
+    /// question typed meanwhile waits for it (only its pinyin is converted).
+    func continueChat() -> [Effect] {
+        typesRefine ? runRefine() : []
+    }
+
+    /// ⌘⏎ shows where the conversation can go on (at any round, once an answer is in); while it's shown ⌥1, ⌥2 … pick
+    /// one (`handleNumberedPick`). ⌘R on a saved answer asks it again (`reaskSaved`). Nil: the key acts as usual.
+    func handleHandoffKey(_ event: KeyEvent) -> Response? {
+        let modifiers = event.modifiers.subtracting(.capsLock), primary = Modifiers.kind(modifierRoles.primary)
+        // ⌘R (⌘⇧R too) on a saved answer: asked again.
+        if showsSavedAnswer, modifiers.contains(primary), modifiers.isSubset(of: [primary, .shift]),
+           event.charactersIgnoringModifiers.lowercased() == "r" {
+            return .consumed(reaskSaved())
+        }
+        let isReturn = event.key == .enter || event.key == .keypadEnter
+        // ⌘⏎ never reaches the app while an @question panel is up (a chat app would send what's in its field): while
+        // the answer comes in (or after a failure) it does nothing; once it's in, it shows the choices.
+        if isReturn, modifiers == primary, isLevelTwo, activeCommand == .question, !(isQuestionChat && phase == .choosing) {
+            return .consumed()
+        }
+        guard isQuestionChat, phase == .choosing, modifiers == primary, isReturn else { return nil }
+        // At the last round they're up anyway: nothing to hide later with Esc.
+        if !chatAtLimit { handoffRequested = true }
+        return .consumed([.showPanel])
+    }
+
+    /// Goes on where the choice `digit` (one-based: ⌥1, ⌥2 …) of those shown is: what its ⌥digit does, and a click on it
+    /// in the panel (`SessionEvent.handoff`). Nothing while they aren't shown, or past them.
+    public func handOff(digit: Int) -> [Effect] {
+        guard showsHandoff, handoffChoices.indices.contains(digit - 1) else { return [] }
+        return handOff(to: handoffChoices[digit - 1])
+    }
+
+    /// Goes on with the conversation in `destination`: the selected text and the screenshot's text the first question was
+    /// about (if any), the rounds so far as they were shown, "Let's continue this discussion." and the next question
+    /// typed, if any (`ChatHandoff`). The panel closes and nothing is inserted (a selection stays as it is). Only copying
+    /// works during secure input or in an app with no AI. `.atAgent` is the agent `@agent` hands to (`pickedAgent`); with
+    /// none installed, nothing happens.
+    public func handOff(to destination: ChatHandoff.Destination) -> [Effect] {
+        guard isQuestionChat, phase == .choosing else { return [] }
+        // Pinyin still being typed goes in the follow-up first.
+        if let engine, engine.snapshot().isComposing { _ = convertComposition(engine) }
+        if destination != .copy {
+            if secureInputActive() { return [.notice(chatMessages.secureInput), .showPanel] }
+            if let refusal = aiRefusal() { return [.notice(refusal), .showPanel] }
+        }
+        // The session has the rounds already: only the next question typed goes along.
+        if destination == .claudeSession {
+            let followUp = refineText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return finish(committing: "", selection: .kept) + [.continueClaudeSession(followUp: followUp),
+                                                                 .notice(chatMessages.opened(questionSessionAgent))]
+        }
+        // A question about the selection or a screenshot: the selected text and the screenshot's text as blocks of their
+        // own, the question as the panel shows it (not the prompt it was sent in: `Prompt.withScreenshot`).
+        var rounds = sentRounds
+        let selected = selectionInUse.flatMap { sentText.isEmpty ? nil : $0 }
+        // The screenshot attached, if the first question went with it (a saved one shown while it's attached didn't).
+        let screenshot = screenshotText(for: .question).flatMap { text in
+            rounds.first?.question.hasSuffix(Prompt.withScreenshot("", text)) == true ? text : nil
+        }
+        if selected != nil || screenshot != nil, let shown = chatRounds.first, !rounds.isEmpty { rounds[0].question = shown.question }
+        let followUp = refineText
+        func handoffPrompt(guide: String? = nil) -> String {
+            ChatHandoff.prompt(rounds, followUp: followUp, selection: selected, screenshot: screenshot, guide: guide)
+        }
+        guard let action = ChatHandoff.action(destination, prompt: handoffPrompt(),
+                                              copied: ChatHandoff.copied(rounds, followUp: followUp, selection: selected,
+                                                                         screenshot: screenshot),
+                                              atAgent: pickedAgent) else { return [] }
+        let done = finish(committing: "", selection: .kept)
+        switch action {
+        case let .agent(agent, sent):
+            // A coding agent reads files: for a conversation about AllInOneIME it is told where the user guide is.
+            let asked = (rounds.map(\.question) + [followUp]).map(UserGuide.question(in:)).joined(separator: "\n")
+            let prompt = userGuidePath.flatMap { UserGuide.isAbout(asked) ? handoffPrompt(guide: $0) : nil } ?? sent
+            // Claude Code by its own effect (the one it always had); the others by theirs.
+            let start: Effect = agent == .claude ? .continueInClaudeCode(prompt: prompt) : .continueInAgent(agent, prompt: prompt)
+            return done + [start, .notice(messages.opened(agent))]
+        case let .open(url, clipboard?):
+            return done + [.copy(clipboard), .openLink(url), .notice(chatMessages.pasteIt)]
+        case let .open(url, nil):
+            return done + [.openLink(url)]
+        case let .copy(text):
+            return done + [.copy(text), .notice(chatMessages.copiedConversation)]
+        }
+    }
+}

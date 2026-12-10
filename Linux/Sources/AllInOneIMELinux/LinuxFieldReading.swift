@@ -1,0 +1,182 @@
+import AllInOneIMECore
+import Foundation
+
+/// The field's own text around the caret, as IBus tells it (`IBusEngine::set-surrounding-text`): the text
+/// the client gives (a window around the caret — for an entry, usually all of it), and where the caret and
+/// the selection's anchor are in it. Positions are in characters as IBus counts them (Unicode scalars);
+/// what the core's `FieldContext` and `SessionOutput.replace` speak is UTF-16 offsets in the same text, and
+/// the conversions live here, so the two never mix. A client that gives no surrounding text (an X11 app
+/// through the XIM bridge, a client without the capability) tells none: every read below then answers as
+/// the Mac's does for a field that reads nothing back — the part counts as read, and says nothing.
+public struct SurroundingText: Equatable, Sendable {
+    public var text: String
+    /// The caret's position in `text`, in characters (Unicode scalars).
+    public var cursor: Int
+    /// The selection anchor's position in `text`, in characters: the selection is between it and the caret
+    /// (the two are equal when nothing is selected).
+    public var anchor: Int
+
+    public init(text: String, cursor: Int, anchor: Int) {
+        self.text = text
+        self.cursor = cursor
+        self.anchor = anchor
+    }
+
+    /// The selection's range in characters (empty at the caret).
+    public var selectionRange: Range<Int> { min(anchor, cursor)..<max(anchor, cursor) }
+
+    /// The index at a character offset (nil: past either end).
+    func index(atCharacterOffset offset: Int) -> String.Index? { text.index(atCharacterOffset: offset) }
+
+    /// The index at a UTF-16 offset (nil: past either end, or in the middle of a surrogate pair, which
+    /// names no character).
+    func index(atUTF16Offset offset: Int) -> String.Index? {
+        let units = text.utf16
+        guard offset >= 0, offset <= units.count else { return nil }
+        if offset < units.count {
+            let unit = units[units.index(units.startIndex, offsetBy: offset)]
+            guard !(0xDC00...0xDFFF).contains(unit) else { return nil }
+        }
+        return units.index(units.startIndex, offsetBy: offset)
+    }
+
+    /// A position's character offset.
+    func characterOffset(of index: String.Index) -> Int {
+        text.unicodeScalars.distance(from: text.unicodeScalars.startIndex, to: index)
+    }
+
+    /// A position's UTF-16 offset.
+    func utf16Offset(of index: String.Index) -> Int {
+        text.utf16.distance(from: text.utf16.startIndex, to: index)
+    }
+
+    /// A range the session names (UTF-16 offsets in this text), in characters; nil when it isn't in here.
+    public func characterRange(atUTF16 range: Range<Int>) -> Range<Int>? {
+        guard let lower = index(atUTF16Offset: range.lowerBound),
+              let upper = index(atUTF16Offset: range.upperBound) else { return nil }
+        return characterOffset(of: lower)..<characterOffset(of: upper)
+    }
+
+    /// The text in a range the session names (UTF-16), as `ReplacementCheck`'s read-back asks; nil when the
+    /// range isn't in the text the client told.
+    public func substring(atUTF16 range: Range<Int>) -> String? {
+        guard let lower = index(atUTF16Offset: range.lowerBound),
+              let upper = index(atUTF16Offset: range.upperBound) else { return nil }
+        return String(text[lower..<upper])
+    }
+}
+
+extension String {
+    /// The index at a character offset (Unicode scalars, as IBus counts them); nil past either end.
+    func index(atCharacterOffset offset: Int) -> String.Index? {
+        let scalars = unicodeScalars
+        guard offset >= 0, let index = scalars.index(scalars.startIndex, offsetBy: offset,
+                                                     limitedBy: scalars.endIndex) else { return nil }
+        return index
+    }
+}
+
+/// What the field a key goes down in says around the caret, read through IBus's surrounding text and
+/// content type: the Linux counterpart of the Mac's `FieldReading`, the same parts read the same way
+/// (`FieldContext.Parts`, the session's `fieldWants` given what was read so far), from what IBus gives —
+/// which differs in two places, said plainly. There is no secure input to be on (a password field is told
+/// by the content type instead, as `FieldInfo.secure`), and the content type is told with the field, not
+/// after the key: where the client has said what the field is for, a password or PIN field is one, and any
+/// other purpose is none; where it has said nothing, the field counts as untold (`passwordFieldUnknown`),
+/// as a field the Mac's Accessibility can't tell does.
+public enum LinuxFieldReading {
+    /// The longest selection read, in UTF-16 units: the Mac's `FieldReading.maxSelection`, the same limit
+    /// for the same reason (a longer one isn't read; the command is then marked as without one).
+    public static let maxSelection = 50_000
+
+    /// What the field says as a key goes down: what the session wants of it (`wants`, its `fieldWants`
+    /// given what was read so far), asked again until it wants nothing more — the Mac's loop, over what
+    /// IBus has told (`surrounding`, `passwordField`: whether the content type says a password field;
+    /// nil: never told).
+    public static func context(for key: KeyEvent, surrounding: SurroundingText?, passwordField: Bool?,
+                               wants: (FieldContext) -> FieldContext.Parts) -> FieldContext {
+        var context = FieldContext(field: FieldInfo(secure: passwordField == true))
+        while true {
+            let missing = wants(context).subtracting(context.read)
+            if missing.isEmpty { return context }
+            read(missing, surrounding: surrounding, passwordField: passwordField, into: &context)
+        }
+    }
+
+    /// Reads `parts` of what the field says into `context`. Every part asked for counts as read, what
+    /// wasn't told counting as unknown, as the Mac's read does.
+    public static func read(_ parts: FieldContext.Parts, surrounding: SurroundingText?, passwordField: Bool?,
+                            into context: inout FieldContext) {
+        if parts.contains(.secure) { context.secure = false }  // no secure input to be on (see above)
+        if parts.contains(.passwordField) { context.passwordFieldUnknown = passwordField == nil }
+        if parts.contains(.selectedRange) { context.selectedRange = selectedRange(surrounding) }
+        if parts.contains(.selection) { context.selection = selection(surrounding) }
+        if parts.contains(.beforeCaret) { context.beforeCaret = beforeCaret(surrounding) }
+        if parts.contains(.text) { context.text = fieldText(surrounding, before: ReplyContext.Limits.fieldBefore,
+                                                            after: ReplyContext.Limits.fieldAfter) }
+        context.read.formUnion(parts)
+    }
+
+    /// What the field says once typing pauses (`SessionOutput.readField`: autocomplete's read, and Code's
+    /// words for an `id` below 0): the Mac's `contextAfterPause` over IBus's telling — the content type's
+    /// word on a password field, and, in a field that isn't one, where the selection is and the text around
+    /// the caret (up to `Autocomplete`'s limits, or `ReplyContext`'s for Code's words).
+    public static func contextAfterPause(id: Int, surrounding: SurroundingText?,
+                                         passwordField: Bool?) -> FieldContext {
+        var context = FieldContext(read: [.secure, .passwordField],
+                                   field: FieldInfo(secure: passwordField == true))
+        context.passwordFieldUnknown = passwordField == nil
+        if passwordField != true, let surrounding {
+            context.selectedRange = selectedRange(surrounding)
+            let before = id < 0 ? ReplyContext.Limits.fieldBefore : Autocomplete.beforeLimit
+            let after = id < 0 ? ReplyContext.Limits.fieldAfter : Autocomplete.afterLimit
+            context.text = fieldText(surrounding, before: before, after: after)
+            context.read.formUnion([.selectedRange, .text])
+        }
+        return context
+    }
+
+    /// Where the selection is (UTF-16 offsets in the surrounding text), as the client tells it; nil: it
+    /// tells no surrounding text. An empty range at the caret when nothing is selected.
+    public static func selectedRange(_ surrounding: SurroundingText?) -> Range<Int>? {
+        guard let surrounding, let lower = surrounding.index(atCharacterOffset: surrounding.selectionRange.lowerBound),
+              let upper = surrounding.index(atCharacterOffset: surrounding.selectionRange.upperBound) else { return nil }
+        return surrounding.utf16Offset(of: lower)..<surrounding.utf16Offset(of: upper)
+    }
+
+    /// The selected text and where it is, as the client tells it: nil when there is none (nothing but
+    /// blanks is none, `Composer.Selection.isNone`), it can't be read, or it is longer than `maxSelection`
+    /// — the Mac's `selection(in:)`, over the surrounding text.
+    public static func selection(_ surrounding: SurroundingText?) -> Composer.Selection? {
+        guard let surrounding, !surrounding.selectionRange.isEmpty,
+              let lower = surrounding.index(atCharacterOffset: surrounding.selectionRange.lowerBound),
+              let upper = surrounding.index(atCharacterOffset: surrounding.selectionRange.upperBound)
+        else { return nil }
+        let range = surrounding.utf16Offset(of: lower)..<surrounding.utf16Offset(of: upper)
+        guard range.count <= maxSelection else { return nil }
+        let text = String(surrounding.text[lower..<upper])
+        guard !text.isEmpty, !Composer.Selection.isNone(text) else { return nil }
+        return Composer.Selection(text: text, range: range)
+    }
+
+    /// What is right before the caret, as the client tells it: nothing at a selection or at the start, the
+    /// character there otherwise, unknown when no surrounding text was told.
+    public static func beforeCaret(_ surrounding: SurroundingText?) -> FieldContext.BeforeCaret {
+        guard let surrounding else { return .unknown }
+        guard surrounding.selectionRange.isEmpty, surrounding.cursor > 0,
+              let caret = surrounding.index(atCharacterOffset: surrounding.cursor) else { return .nothing }
+        return .text(String(surrounding.text[surrounding.text.index(before: caret)]))
+    }
+
+    /// The text around the caret (`FieldText`: `@reply`'s context, autocomplete's, Code's words), up to
+    /// `before` characters before the selection's start and `after` after its end, without the selection
+    /// itself; nil when no surrounding text was told.
+    public static func fieldText(_ surrounding: SurroundingText?, before beforeLimit: Int,
+                                 after afterLimit: Int) -> FieldText? {
+        guard let surrounding, let start = surrounding.index(atCharacterOffset: surrounding.selectionRange.lowerBound),
+              let end = surrounding.index(atCharacterOffset: surrounding.selectionRange.upperBound) else { return nil }
+        let before = String(surrounding.text[..<start].suffix(beforeLimit))
+        let after = String(surrounding.text[end...].prefix(afterLimit))
+        return FieldText(before: before, after: after)
+    }
+}

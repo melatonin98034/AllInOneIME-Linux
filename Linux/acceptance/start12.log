@@ -1,0 +1,8 @@
+--- ibus engines known (allinoneime?) ---
+  allinoneime - AllInOneIME
+  xkb:ph:colemak:eng - Filipino (Colemak, Latin)
+--- set current engine ---
+
+(process:7224): IBUS-WARNING **: 07:52:53.017: ibus_bus_call_sync: org.freedesktop.IBus.SetGlobalEngine: GDBus.Error:org.freedesktop.DBus.Error.Failed: Set global engine failed: Operation was cancelled
+Set global engine failed.
+current engine: xkb:us::eng

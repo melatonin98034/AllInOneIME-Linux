@@ -1,0 +1,86 @@
+{
+  "actionKey" : "enter",
+  "agent" : "claude",
+  "agentCommand" : [
+
+  ],
+  "agentPageContext" : true,
+  "anthropic" : {
+
+  },
+  "awsProfile" : "default",
+  "candidateLayout" : "horizontal",
+  "checkForUpdates" : true,
+  "claudeInBackground" : true,
+  "customCommands" : [
+
+  ],
+  "defaultInput" : "en",
+  "disabledExtensions" : [
+
+  ],
+  "extensionFolders" : [
+    "~/.config/allinoneime/extensions"
+  ],
+  "extensionPreferences" : {
+
+  },
+  "findRaycastScripts" : true,
+  "fuzzyPinyin" : [
+
+  ],
+  "gemini" : {
+
+  },
+  "hiddenExtensionFolders" : [
+
+  ],
+  "improveTranslates" : false,
+  "inputLanguages" : [
+    "zh",
+    "en"
+  ],
+  "jargonFile" : null,
+  "keyboardLayouts" : {
+
+  },
+  "maxTokens" : 2000,
+  "menuBarIcon" : true,
+  "modelId" : "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "openai" : {
+    "baseURL" : "http://127.0.0.1:18099/v1",
+    "model" : "stub-1"
+  },
+  "outputLanguage" : "en",
+  "outputLanguages" : [
+    "en"
+  ],
+  "provider" : "openai",
+  "redaction" : {
+    "cards" : true,
+    "customWords" : [
+
+    ],
+    "emails" : true,
+    "enabled" : true,
+    "ips" : true,
+    "keys" : true,
+    "phones" : true
+  },
+  "region" : null,
+  "rememberQuestions" : true,
+  "rewriteStyles" : [
+    "润色",
+    "简洁",
+    "正式"
+  ],
+  "temperature" : 0.3,
+  "timeoutSeconds" : 15,
+  "typeOut" : false,
+  "typeOutMistakes" : false,
+  "typeOutRate" : 16,
+  "typeOutVaries" : false,
+  "uiLanguage" : null,
+  "useSelection" : true,
+  "voiceInputOn" : false
+}

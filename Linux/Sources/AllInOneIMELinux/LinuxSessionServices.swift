@@ -1,0 +1,246 @@
+import AllInOneIMECore
+import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
+
+extension SessionServices {
+    /// Linux's, as `SessionServices.mac` is the Mac's: the core's defaults where they already do what a shell needs
+    /// (nothing kept, nothing searched, no terminal, no notes or reminders or messages), and this shell's own where
+    /// Linux has an answer now:
+    ///
+    /// - the converter every field shares (`ClaudeSessionLinux.sharedConverter`), with the core's own loaders
+    ///   and the CLI question sessions wired (`ClaudeSessionLinux.managers`), as the Mac's services carry its
+    ///   `sharedConverter`: `@question` goes to the CLI the config chooses (`Config.ai`), or to the provider;
+    /// - the settings, read from the core's config file as they are now (`Config.load`, the same file the Mac's
+    ///   `LiveConfig` reads; the Mac re-reads it as it changes, this one reads it as asked — a watcher is a TODO);
+    /// - level one: the field's engine, given by the caller — the shell's own is the `RimeEngine` (librime;
+    ///   `SessionBridge`'s convenience init), the tests' a `StandInEngine`, which stays in the tree as the
+    ///   fallback: hand one to `SessionBridge` instead and level one is the stand-in again, no other change.
+    ///   `engineIsValid` is the default's "still good" (nothing redeploys librime here, so its sessions live
+    ///   as long as their engines);
+    /// - `@open`'s search: the desktop's apps (its `.desktop` entries, Chinese names and their pinyin
+    ///   spellings included) and the home folder's files by name (`LinuxOpenSearch`), ranked by the
+    ///   core's rules with what `@open` opened before (`LinuxOpenHistory`) — the counterpart of the
+    ///   Mac's app index plus Spotlight; the full search adds what the home folder's text files
+    ///   contain, from the shell's own bounded index (`LinuxContentIndex`), where Spotlight is the
+    ///   Mac's;
+    /// - `@note`: the core's destinations, with a Markdown folder of our own for Notes (`LinuxNotes`:
+    ///   the data directory's `notes` folder); Notion through the core, its token from the secret store;
+    /// - `@reminder`: our own store (`LinuxReminders`: a JSON file in the data directory, a desktop
+    ///   notification when one is added) — there is no system reminders service; its due-time alarm is
+    ///   the shell's own scheduler (`LinuxReminderScheduler`: a systemd user timer where a user
+    ///   manager runs, the autostarted watcher where none does);
+    /// - `@agent` and custom `terminal` commands: the first installed terminal of the usual candidates
+    ///   (`LinuxTerminal`), the agent's arguments with the prompt last, in a window that stays open;
+    /// - background agents (`@tasks`): `LinuxAgentMonitor`, the Mac monitor's semantics over the
+    ///   core's `ClaudeAgents`/`AgentWatch`, its watch kept in a JSON file in the data directory and
+    ///   its news announced with `notify-send`;
+    /// - the Claude session hand-off (`continueClaudeSession`): `ClaudeSessionLinux.handOff`, the
+    ///   chosen session's manager ending our process first, the conversation resumed in a terminal;
+    /// - contacts for `@imessage`: the vCard files the desktop keeps (`LinuxContacts`) — read only:
+    ///   there is still no sender, so `messageSender` stays the default's "unsupported";
+    /// - `@reportissue`'s diagnostics (`LinuxIssueDiagnostics`): this machine's own system string,
+    ///   architecture and installed language packs, as the Mac's report carries its own.
+    ///
+    /// - voice input (`LinuxVoice`): the right Ctrl held dictates into whisper.cpp on this machine —
+    ///   `voiceSupported` is exactly "its program and model are installed", and `isVoiceKeyHeld` reads
+    ///   the bridge's own tracking of the key (`LinuxVoiceKeyState.shared`, which the bridge keeps);
+    /// - autocomplete's store: one for every field, as the core's note asks the shell to give, kept in
+    ///   the shell's defaults file (`FileKeyValueStore`) so what it learns and counts outlives the
+    ///   engine's process, where the core's default is a memory of its own per services.
+    ///
+    /// What is knowingly left at the defaults, and wants a desktop to do properly: file search beyond the two folders
+    /// above, Messages sending (the address book is read, `LinuxContacts`; no Linux sender is wired,
+    /// so sending stays unsupported), and the pointer watches (false: no global watch is wired, so a
+    /// Shift-click is never told apart — the session's own notes say a shell that can't tell leaves
+    /// them false).
+    public static func linux(engine: any PinyinEngine) -> SessionServices {
+        var services = SessionServices(converter: ClaudeSessionLinux.sharedConverter,
+                                       loadSettings: { (try? Config.load()) ?? .default })
+        // The week's counts, kept on disk by the one store every field shares (`LinuxWeekStatsStore`): the
+        // core's own is a memory per services, which would forget the week as each field's engine went.
+        services.weekStats = LinuxWeekStatsStore.shared.stats
+        // rime-ice's English dictionary, read in the background once Rime starts (`LinuxEnglishLoad`):
+        // with it the session wraps level one in `EnglishWordsEngine`, as the Mac's does — English words
+        // among the candidates, and the candidates removed given to librime (its filter) and left out.
+        services.englishDictionary = { LinuxEnglishLoad.shared.dictionary }
+        // English words learned and candidates removed go into the config file a moment later, off
+        // the key's thread, through the one writer this process shares (the Mac's shell wires the
+        // same three to its writer): without them a removal lives only in the engine's memory, is
+        // gone at the next start, and the settings' list never sees it.
+        services.learnEnglishWord = { LinuxEnglishWords.writer.learn($0, at: Config.defaultURL) }
+        services.removeCandidate = { LinuxEnglishWords.writer.remove($0, at: Config.defaultURL) }
+        services.unwrittenRemovals = { LinuxEnglishWords.writer.unwrittenRemovals(at: Config.defaultURL) }
+        services.englishTypedOnce = LinuxEnglishWords.typedOnce
+        services.englishWordsHeld = LinuxEnglishWords.held
+        services.voiceSupported = { LinuxSpeechRecognizer.isAvailable }
+        services.isVoiceKeyHeld = { LinuxVoiceKeyState.shared.isHeld }
+        services.autocomplete = sharedAutocompleteStore
+        services.levelOne = { .engine(engine) }
+        services.loadOpenHistory = { LinuxOpenHistory.shared.load() }
+        services.recordOpen = { LinuxOpenHistory.shared.record($0) }
+        services.instantResults = { query, history in
+            // From the index's memory; until its first build lands, the two folders of the shell's first
+            // round answer as they did (their files are the index's too, once it is made).
+            let rows = LinuxOpenSearch.shared.results(for: query, history: history)
+            let known = Set(rows.map(\.path))
+            return rows + LinuxInstantFiles.results(for: query).filter { !known.contains($0.path) }
+        }
+        services.searchFileNames = { query, history in
+            LinuxOpenSearch.shared.refreshAppsIfChanged()
+            LinuxOpenSearch.shared.refreshFilesIfStale()
+            return LinuxOpenSearch.shared.results(for: query, history: history)
+        }
+        // The full search: names first, then the text files' contents, composed by the core's own
+        // search (`LinuxOpenSearch.fullResults`) — the Mac's is Spotlight's, this is the shell's index.
+        services.searchFiles = { query, history in
+            LinuxOpenSearch.shared.refreshAppsIfChanged()
+            LinuxOpenSearch.shared.refreshFilesIfStale()
+            return LinuxOpenSearch.shared.fullResults(for: query, history: history)
+        }
+        // ⌃V's history: the engine process records what is copied (`LinuxClipboardHistory`); the recorder
+        // itself is started as the first engine is made (`AioimeEngineBox`), so a headless session that
+        // only reads the services starts no watch.
+        services.clipboardHistory = LinuxClipboardHistory.shared
+        // `@note`, made for each save as the Mac's is (`LinuxNotes`).
+        services.noteDestination = { settings in LinuxNoteDestinations.make(settings) }
+        // `@reminder`: kept in our own store, announced as it is added (`LinuxReminders`).
+        services.addReminder = { draft in LinuxReminders.add(draft) }
+        // `@agent` in a terminal window, and a custom `terminal` command the same way (`LinuxTerminal`);
+        // an `@question` hand-off to an agent goes through the same window, as the Mac's does.
+        services.runInTerminal = { arguments, prompt in
+            try LinuxTerminalLauncher.shared.run(arguments: arguments, prompt: prompt)
+        }
+        services.continueInAgent = { arguments, prompt in
+            try LinuxTerminalLauncher.shared.run(arguments: arguments, prompt: prompt)
+        }
+        services.launchInTerminal = { arguments in
+            try LinuxTerminalLauncher.shared.launchCommand(arguments)
+        }
+        // Whether an agent (or any program) is installed: found on the login shell's PATH, as the
+        // sessions find their programs (`ClaudeSessionLinux.program`).
+        services.programInstalled = { program in
+            !program.isEmpty && CommandRunner.isInstalled(program, path: LinuxShellEnvironment.path)
+        }
+        services.agentInstalled = { kind, custom in
+            guard let program = kind.program(custom: custom) else { return false }
+            return CommandRunner.isInstalled(program, path: LinuxShellEnvironment.path)
+        }
+        // `@agent` in the background and `@tasks` (`LinuxAgentMonitor`): started with Claude Code's
+        // own background sessions, listed from its last look at once while a fresh one is asked for.
+        services.startAgent = { try await LinuxAgentMonitor.shared.start($0) }
+        services.listAgents = { try await LinuxAgentMonitor.shared.list() }
+        services.lastAgents = { LinuxAgentMonitor.shared.lastListed }
+        // The `@question` conversation handed to a terminal (⌘⏎'s counterpart): our session's
+        // process ends first, the agent resumes it there (`ClaudeSessionLinux.handOff`).
+        services.continueClaudeSession = { try await ClaudeSessionLinux.handOff(followUp: $0) }
+        // `@imessage`'s address book: the desktop's vCard files (`LinuxContacts`); the last read at
+        // once for the key, a fresh read when the session asks.
+        services.loadContacts = { await LinuxContacts.load() }
+        services.cachedContacts = { LinuxContacts.cached() }
+        // `@reportissue`: this machine's diagnostics (`LinuxIssueDiagnostics`).
+        services.issueDiagnostics = { config, plugins, extensions in
+            LinuxIssueDiagnostics.diagnostics(config: config, plugins: plugins, extensions: extensions)
+        }
+        return services
+    }
+}
+
+/// What `@reportissue` says about this machine and the settings (`IssueReport.Diagnostics`), the
+/// counterpart of the Mac's `IssueReporting.diagnostics`: the same fields taken the same way, with
+/// Linux's own where the platforms differ — the diagnostics' system field (the core calls it
+/// `macOS`, and its lines print it under that name: the core's text, not this shell's to change)
+/// carries the distribution's name and the kernel's version, as the Mac's carries the macOS
+/// version; the architecture is the kernel's machine name; the language packs are the core store's
+/// installed ones, as the Mac's manager reports its own.
+enum LinuxIssueDiagnostics {
+    static func diagnostics(config: Config, plugins: Int, extensions: Int,
+                            packs: [String] = installedPacks()) -> IssueReport.Diagnostics {
+        // The interface language picked, or the system's (which it follows) with "system", as the Mac's.
+        IssueReport.Diagnostics(config: config, macOS: systemDescription, architecture: machine,
+                                interfaceLanguage: config.uiLanguage ?? "system (\(UIText.language))",
+                                languagePacks: packs, plugins: plugins, extensions: extensions)
+    }
+
+    /// The installed language packs with their versions ("zh-pinyin 1.0.0"), from the core's store.
+    static func installedPacks(store: LanguagePackStore = LanguagePackStore()) -> [String] {
+        LanguagePack.catalog.compactMap { pack in
+            store.installed(pack).map { "\($0.id) \($0.version)" }
+        }
+    }
+
+    /// This system's string: the distribution's `PRETTY_NAME` (`/etc/os-release`) and the kernel's
+    /// release, "Ubuntu 24.04.1 LTS (kernel 6.8.0-49-generic)"; the distribution alone where no
+    /// kernel name is to be had, "Linux (kernel …)" where no distribution name is.
+    static var systemDescription: String {
+        let pretty = (try? String(contentsOfFile: "/etc/os-release", encoding: .utf8))
+            .flatMap { prettyName(osRelease: $0) }
+        let kernel = utsField(index: 2)
+        switch (pretty, kernel) {
+        case let (pretty?, kernel?): return "\(pretty) (kernel \(kernel))"
+        case let (pretty?, nil): return pretty
+        case let (nil, kernel?): return "Linux (kernel \(kernel))"
+        case (nil, nil): return "Linux"
+        }
+    }
+
+    /// The `PRETTY_NAME` in an os-release text ("Ubuntu 24.04.1 LTS"), quotes around it undone;
+    /// nil where the file names none.
+    static func prettyName(osRelease: String) -> String? {
+        for line in osRelease.components(separatedBy: .newlines) where line.hasPrefix("PRETTY_NAME=") {
+            var value = String(line.dropFirst("PRETTY_NAME=".count)).trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("\""), value.hasSuffix("\""), value.count > 1 { value = String(value.dropFirst().dropLast()) }
+            return value.isEmpty ? nil : value
+        }
+        return nil
+    }
+
+    /// The kernel's machine name ("x86_64", "aarch64"): `uname`'s, as the Mac's is the build's.
+    static var machine: String { utsField(index: 4) ?? "-" }
+
+    /// One string field of the running kernel's `utsname` (glibc's fields are fixed 65-byte
+    /// strings, in order: system, node, release, version, machine), read as the bytes up to its
+    /// NUL; nil where `uname` itself fails.
+    private static func utsField(index: Int) -> String? {
+        var uts = utsname()
+        guard uname(&uts) == 0 else { return nil }
+        return withUnsafeBytes(of: &uts) { bytes in
+            let field = bytes.dropFirst(index * 65).prefix(65).prefix { $0 != 0 }
+            return field.isEmpty ? nil : String(decoding: field, as: UTF8.self)
+        }
+    }
+}
+
+/// Autocomplete's one store for every field on Linux (`SessionServices.linux`): the core's default is a
+/// fresh in-memory store per services, which would forget what a field learned the moment its engine
+/// went; this one is shared by every field's services and kept in the shell's defaults file.
+private let sharedAutocompleteStore = AutocompleteStore(defaults: FileKeyValueStore())
+
+/// The English words' writer and the letters-typed-once / words-held state, shared by every field
+/// of this process as the Mac shares its own: a word learned in one field is offered in the next,
+/// and a candidate removed in one stays out in all of them until the file lists it.
+private enum LinuxEnglishWords {
+    static let writer = EnglishWords.Writer()
+    static let typedOnce = EnglishWords.TypedOnce()
+    static let held = EnglishWords.Held()
+}
+
+/// `@open` as its text is typed, from what is known at once: the files in the core's config and data directories
+/// whose names contain the query, as `SearchResult`s. A stand-in for the Mac's app index plus its folders, small on
+/// purpose: it proves the path (the session lists these on the key) without an index to keep.
+enum LinuxInstantFiles {
+    static func results(for query: String) -> [SearchResult] {
+        let needle = query.lowercased()
+        guard !needle.isEmpty else { return [] }
+        var results: [SearchResult] = []
+        for directory in [CorePaths.configDir, CorePaths.dataDir] {
+            let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            for entry in entries where entry.lastPathComponent.lowercased().contains(needle) {
+                results.append(SearchResult(name: entry.lastPathComponent, path: entry.path,
+                                            isFolder: entry.hasDirectoryPath))
+            }
+        }
+        return results
+    }
+}

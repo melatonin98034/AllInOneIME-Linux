@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AllInOneIME Settings
+Comment=The input method's settings: AI provider and keys, the Magic Key, input languages
+Exec=/usr/libexec/allinoneime-settings
+Terminal=false
+Categories=Settings;

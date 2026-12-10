@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+"""AllInOneIME Settings on Linux: a GTK window over `allinoneime-config`.
+
+The window keeps nothing of its own. It reads the settings through the tool's `dump` (which reads
+through the core's `Config.load`) and writes through the tool's commands (which write through the
+core's `Config.change` and keep API keys through `APIKeys` in the desktop's Secret Service) — the
+same calls the Mac's Settings makes, so the file and the keyring hold exactly what either surface
+last wrote, and the engine reads it as it reads the Mac's.
+
+Six pages, as the Mac's sidebar has them: AI (the provider, its model, base URL and key, and where
+`@question` goes), General (the Magic Key, the input languages and the start input, clipboard
+history), Commands (the custom commands and their editor, `@agent`, `@note`, plugins and script
+extensions), This Week (the week's counts, read-only), More (voice, rewrite styles, privacy and
+redaction, per-app profiles, suggestions, type-out, updates) and About — plus a Dictionary page
+(the personal dictionary's entries, where the Mac's Settings → Input → Chinese holds them in
+imported files; the store behind both is the core's). What has no Linux counterpart (Apple Notes
+as a note destination, Raycast script discovery, iCloud sync…) is left out rather than faked;
+../PARITY.md's gap 4 records which and why.
+"""
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk  # noqa: E402
+
+#: The providers the Linux shell can use: the hosted cloud needs its sign-in and Apple's model is
+#: Apple's; neither is offered here (the Mac greys Apple's out the same way when it can't be used).
+OFFERED = ["bedrock", "anthropic", "gemini", "openai"]
+
+BACKEND_LABELS = {
+    "provider": "The AI provider above",
+    "claude": "Claude Code (its own session)",
+    "codex": "Codex (its own session)",
+    "antigravity": "Antigravity (its own session)",
+    "kiro": "Kiro (its own session)",
+}
+
+KEY_STATES = {
+    "keychain": "Set — kept in the keyring",
+    "environment": "Set — from the login environment",
+    "none": "Not set",
+    "not-applicable": "This provider keeps no API key here",
+}
+
+
+def find_config_tool():
+    """`allinoneime-config`: beside this script when installed (both in /usr/libexec), on the PATH,
+    or the package's debug build when run from the tree."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.environ.get("AIOIME_CONFIG", ""),
+        os.path.join(here, "allinoneime-config"),
+        os.path.join(here, "..", ".build", "debug", "allinoneime-config"),
+        os.path.join(here, "..", ".build", "release", "allinoneime-config"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return os.path.abspath(candidate)
+    from shutil import which
+
+    return which("allinoneime-config")
+
+
+class SettingsWindow(Gtk.Window):
+    def __init__(self, tool):
+        super().__init__(title="AllInOneIME Settings")
+        self.tool = tool
+        self.set_default_size(660, 580)
+        self.connect("destroy", Gtk.main_quit)
+
+        self.status = Gtk.Label(label="", xalign=0)
+        self.status.set_line_wrap(True)
+
+        notebook = Gtk.Notebook()
+        notebook.append_page(self.build_ai_page(), Gtk.Label(label="AI"))
+        notebook.append_page(self.build_general_page(), Gtk.Label(label="General"))
+        notebook.append_page(self.build_dictionary_page(), Gtk.Label(label="Dictionary"))
+        notebook.append_page(self.build_commands_page(), Gtk.Label(label="Commands"))
+        notebook.append_page(self.build_week_page(), Gtk.Label(label="This Week"))
+        notebook.append_page(self.build_more_page(), Gtk.Label(label="More"))
+        notebook.append_page(self.build_about_page(), Gtk.Label(label="About"))
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.pack_start(notebook, True, True, 0)
+        box.pack_start(self.status, False, False, 0)
+        self.add(box)
+        self.refresh()
+
+    # -- the tool ---------------------------------------------------------
+
+    def run(self, args, stdin_text=None):
+        try:
+            done = subprocess.run(
+                [self.tool] + args, input=stdin_text, capture_output=True, text=True, timeout=20
+            )
+        except Exception as error:  # the tool missing or unrunnable: say so, don't crash the window
+            return False, "", str(error)
+        return done.returncode == 0, done.stdout.strip(), done.stderr.strip()
+
+    def say(self, message, failed=False):
+        self.status.set_text(("⚠ " if failed else "") + message)
+
+    def refresh(self):
+        ok, out, err = self.run(["dump"])
+        if not ok:
+            self.say("allinoneime-config dump failed: " + (err or out), failed=True)
+            return
+        self.data = json.loads(out)
+        self.fill_ai()
+        self.fill_general()
+        self.fill_dictionary()
+        self.fill_commands()
+        self.fill_week()
+        self.fill_more()
+        self.fill_about()
+
+    # -- AI page ----------------------------------------------------------
+
+    def build_ai_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        grid.attach(Gtk.Label(label="Provider", xalign=0), 0, 0, 1, 1)
+        self.provider_combo = Gtk.ComboBoxText()
+        for name in OFFERED:
+            self.provider_combo.append(name, name)
+        grid.attach(self.provider_combo, 1, 0, 1, 1)
+        note = Gtk.Label(
+            label="AllInOneIME Cloud and Apple Intelligence aren't offered on Linux.", xalign=0
+        )
+        note.get_style_context().add_class("dim-label")
+        grid.attach(note, 1, 1, 1, 1)
+        page.pack_start(grid, False, False, 0)
+
+        frame = Gtk.Frame(label="Provider settings")
+        editor = Gtk.Grid(column_spacing=10, row_spacing=8)
+        editor.set_margin_top(8)
+        editor.set_margin_bottom(8)
+        editor.set_margin_start(8)
+        editor.set_margin_end(8)
+        editor.attach(Gtk.Label(label="Edit", xalign=0), 0, 0, 1, 1)
+        self.edit_combo = Gtk.ComboBoxText()
+        for name in OFFERED:
+            self.edit_combo.append(name, name)
+        self.edit_combo.connect("changed", self.on_edit_provider_changed)
+        editor.attach(self.edit_combo, 1, 0, 1, 1)
+
+        editor.attach(Gtk.Label(label="Model", xalign=0), 0, 1, 1, 1)
+        self.model_entry = Gtk.Entry()
+        self.model_entry.set_hexpand(True)
+        editor.attach(self.model_entry, 1, 1, 1, 1)
+
+        editor.attach(Gtk.Label(label="Base URL", xalign=0), 0, 2, 1, 1)
+        self.base_entry = Gtk.Entry()
+        editor.attach(self.base_entry, 1, 2, 1, 1)
+
+        editor.attach(Gtk.Label(label="API key", xalign=0), 0, 3, 1, 1)
+        key_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.key_entry = Gtk.Entry()
+        self.key_entry.set_visibility(False)
+        self.key_entry.set_hexpand(True)
+        self.key_entry.set_placeholder_text("Paste a key, then Save key")
+        key_box.pack_start(self.key_entry, True, True, 0)
+        save_key = Gtk.Button(label="Save key")
+        save_key.connect("clicked", self.on_save_key)
+        key_box.pack_start(save_key, False, False, 0)
+        clear_key = Gtk.Button(label="Clear key")
+        clear_key.connect("clicked", self.on_clear_key)
+        key_box.pack_start(clear_key, False, False, 0)
+        editor.attach(key_box, 1, 3, 1, 1)
+        self.key_status = Gtk.Label(label="", xalign=0)
+        editor.attach(self.key_status, 1, 4, 1, 1)
+        frame.add(editor)
+        page.pack_start(frame, False, False, 0)
+
+        backend_frame = Gtk.Frame(label="Questions (@question) go to")
+        backend_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        backend_box.set_margin_top(8)
+        backend_box.set_margin_bottom(8)
+        backend_box.set_margin_start(8)
+        self.backend_radios = {}
+        group = None
+        for name, label in BACKEND_LABELS.items():
+            radio = Gtk.RadioButton.new_with_label_from_widget(group, label)
+            group = radio
+            self.backend_radios[name] = radio
+            backend_box.pack_start(radio, False, False, 0)
+        backend_frame.add(backend_box)
+        page.pack_start(backend_frame, False, False, 0)
+
+        ghost_frame = Gtk.Frame(label="Autocomplete (续写)")
+        ghost_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        ghost_box.set_margin_top(8)
+        ghost_box.set_margin_bottom(8)
+        ghost_box.set_margin_start(8)
+        ghost_box.set_margin_end(8)
+        ghost_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ghost_row.pack_start(Gtk.Label(label="Suggest the rest of the sentence, in grey", xalign=0),
+                             False, False, 0)
+        self.autocomplete_switch = Gtk.Switch()
+        ghost_row.pack_start(self.autocomplete_switch, False, False, 0)
+        ghost_box.pack_start(ghost_row, False, False, 0)
+        ghost_note = Gtk.Label(
+            label="At each pause in typing, what is before the caret is asked of the provider "
+                  "chosen above (Tab puts the suggestion in). With AllInOneIME Cloud or Apple "
+                  "picked on the Mac it stays on that Mac; neither is offered here.", xalign=0)
+        ghost_note.set_line_wrap(True)
+        ghost_note.get_style_context().add_class("dim-label")
+        ghost_box.pack_start(ghost_note, False, False, 0)
+        ghost_frame.add(ghost_box)
+        page.pack_start(ghost_frame, False, False, 0)
+
+        save = Gtk.Button(label="Save AI settings")
+        save.connect("clicked", self.on_save_ai)
+        page.pack_start(save, False, False, 0)
+        return page
+
+    def provider_named(self, name):
+        for entry in self.data["providers"]:
+            if entry["name"] == name:
+                return entry
+        return None
+
+    def fill_ai(self):
+        current = self.data["provider"]
+        self.provider_combo.set_active_id(current if current in OFFERED else "openai")
+        self.edit_combo.set_active_id(current if current in OFFERED else "openai")
+        self.fill_editor()
+        backend = self.data["backend"]
+        if backend in self.backend_radios:
+            self.backend_radios[backend].set_active(True)
+        self.autocomplete_switch.set_active(bool(self.data.get("autocomplete")))
+
+    def on_edit_provider_changed(self, _combo):
+        if hasattr(self, "data"):
+            self.fill_editor()
+
+    def fill_editor(self):
+        name = self.edit_combo.get_active_id()
+        entry = self.provider_named(name)
+        if entry is None:
+            return
+        self.model_entry.set_text(entry["model"] if entry["modelIsSet"] else "")
+        self.model_entry.set_placeholder_text(entry["defaultModel"] or "model id")
+        self.base_entry.set_text(entry["baseURL"])
+        self.base_entry.set_placeholder_text(entry["defaultBaseURL"] or "https://…")
+        keyed = entry["keyed"]
+        self.base_entry.set_sensitive(keyed)
+        self.key_entry.set_sensitive(keyed)
+        self.key_status.set_text(KEY_STATES.get(entry["keyState"], ""))
+
+    def on_save_key(self, _button):
+        name = self.edit_combo.get_active_id()
+        key = self.key_entry.get_text()
+        if not key:
+            self.say("Paste a key first.", failed=True)
+            return
+        ok, out, err = self.run(["key-for", name, "set"], stdin_text=key + "\n")
+        self.key_entry.set_text("")
+        if ok:
+            self.say(out)
+            self.refresh()
+        else:
+            self.say(err or out, failed=True)
+
+    def on_clear_key(self, _button):
+        name = self.edit_combo.get_active_id()
+        ok, out, err = self.run(["key-for", name, "clear"])
+        if ok:
+            self.say(out)
+            self.refresh()
+        else:
+            self.say(err or out, failed=True)
+
+    def on_save_ai(self, _button):
+        steps = []
+        provider = self.provider_combo.get_active_id()
+        if provider != self.data["provider"]:
+            steps.append(["provider", provider])
+        edit = self.edit_combo.get_active_id()
+        model = self.model_entry.get_text().strip()
+        if edit == "bedrock":
+            if model:
+                steps.append(["model-for", edit, model])
+        else:
+            steps.append(["model-for", edit, model])
+        entry = self.provider_named(edit)
+        if entry and entry["keyed"]:
+            steps.append(["base-url-for", edit, self.base_entry.get_text().strip()])
+        for name, radio in self.backend_radios.items():
+            if radio.get_active():
+                if name != self.data["backend"]:
+                    steps.append(["backend", name])
+                break
+        if self.autocomplete_switch.get_active() != bool(self.data.get("autocomplete")):
+            steps.append(["autocomplete", "on" if self.autocomplete_switch.get_active() else "off"])
+        for args in steps:
+            ok, out, err = self.run(args)
+            if not ok:
+                self.say(" ".join(args) + " failed: " + (err or out), failed=True)
+                return
+        self.say("Saved. The engine picks the change up when it restarts.")
+        self.refresh()
+
+    # -- General page -------------------------------------------------------
+
+    def build_general_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        grid.attach(Gtk.Label(label="Magic Key", xalign=0), 0, 0, 1, 1)
+        self.trigger_combo = Gtk.ComboBoxText()
+        grid.attach(self.trigger_combo, 1, 0, 1, 1)
+
+        grid.attach(Gtk.Label(label="Start input", xalign=0), 0, 1, 1, 1)
+        self.default_combo = Gtk.ComboBoxText()
+        grid.attach(self.default_combo, 1, 1, 1, 1)
+        page.pack_start(grid, False, False, 0)
+
+        frame = Gtk.Frame(label="Input languages")
+        self.language_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.language_box.set_margin_top(8)
+        self.language_box.set_margin_bottom(8)
+        self.language_box.set_margin_start(8)
+        frame.add(self.language_box)
+        page.pack_start(frame, False, False, 0)
+
+        clip = Gtk.Grid(column_spacing=10, row_spacing=8)
+        clip.attach(Gtk.Label(label="Clipboard history (⌃V)", xalign=0), 0, 0, 1, 1)
+        self.clip_switch = Gtk.Switch()
+        clip.attach(self.clip_switch, 1, 0, 1, 1)
+        clip.attach(Gtk.Label(label="Keep at most", xalign=0), 0, 1, 1, 1)
+        self.clip_limit = Gtk.SpinButton()
+        clip.attach(self.clip_limit, 1, 1, 1, 1)
+        page.pack_start(clip, False, False, 0)
+
+        save = Gtk.Button(label="Save general settings")
+        save.connect("clicked", self.on_save_general)
+        page.pack_start(save, False, False, 0)
+        return page
+
+    def fill_general(self):
+        data = self.data
+        self.trigger_combo.remove_all()
+        for symbol in data["triggers"]:
+            self.trigger_combo.append(symbol, symbol)
+        self.trigger_combo.set_active_id(data["trigger"])
+
+        self.default_combo.remove_all()
+        for language in data["languages"]:
+            self.default_combo.append(language["code"], language["name"])
+        self.default_combo.set_active_id(data["defaultInput"])
+
+        for child in self.language_box.get_children():
+            self.language_box.remove(child)
+        self.language_checks = {}
+        ordered = data["inputLanguages"] + [
+            lang["code"] for lang in data["languages"] if lang["code"] not in data["inputLanguages"]
+        ]
+        names = {lang["code"]: lang["name"] for lang in data["languages"]}
+        for code in ordered:
+            check = Gtk.CheckButton(label="{} ({})".format(names.get(code, code), code))
+            check.set_active(code in data["inputLanguages"])
+            self.language_checks[code] = check
+            self.language_box.pack_start(check, False, False, 0)
+        self.language_box.show_all()
+
+        history = data["clipboardHistory"]
+        self.clip_switch.set_active(history["on"])
+        self.clip_limit.set_range(history["minLimit"], history["maxLimit"])
+        self.clip_limit.set_increments(1, 5)
+        self.clip_limit.set_value(history["limit"])
+
+    def on_save_general(self, _button):
+        chosen = [code for code, check in self.language_checks.items() if check.get_active()]
+        if not chosen:
+            self.say("Choose at least one input language.", failed=True)
+            return
+        steps = [
+            ["trigger", self.trigger_combo.get_active_id()],
+            ["languages", ",".join(chosen)],
+            ["default-input", self.default_combo.get_active_id()],
+            ["clipboard-history", "on" if self.clip_switch.get_active() else "off"],
+            ["clipboard-history-limit", str(int(self.clip_limit.get_value()))],
+        ]
+        for args in steps:
+            ok, out, err = self.run(args)
+            if not ok:
+                self.say(" ".join(args) + " failed: " + (err or out), failed=True)
+                return
+        self.say("Saved. The engine picks the change up when it restarts.")
+        self.refresh()
+
+
+    # -- Dictionary page ----------------------------------------------------
+    # The personal dictionary, entry by entry: the Mac's Settings → Input → Chinese holds these in
+    # imported files; this page edits the one dictionary the tool keeps for it (`userdict`), through
+    # the same core store either way. A change is saved at once and deployed by the engine at its
+    # next focus, like a fuzzy-pinyin change.
+
+    def build_dictionary_page(self):
+        scroll, page = self.scrolled_page()
+
+        note = Gtk.Label(
+            label="Your own words for pinyin, kept on this machine in Rime's user folder "
+            "(the core's personal-dictionary store). Adding or removing one redeploys "
+            "the dictionary at the input method's next focus — Chinese input pauses "
+            "while it compiles.",
+            xalign=0,
+        )
+        note.set_line_wrap(True)
+        page.pack_start(note, False, False, 0)
+
+        self.dict_store = Gtk.ListStore(str, str, str)
+        view = Gtk.TreeView(model=self.dict_store)
+        for title, column in [("Word", 0), ("Pinyin", 1), ("Weight", 2)]:
+            view.append_column(Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=column))
+        view.set_size_request(-1, 220)
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scrolled.add(view)
+        page.pack_start(scrolled, True, True, 0)
+        self.dict_view = view
+
+        remove = Gtk.Button(label="Remove selected")
+        remove.connect("clicked", self.on_remove_entry)
+        page.pack_start(remove, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        grid.attach(Gtk.Label(label="Word", xalign=0), 0, 0, 1, 1)
+        self.entry_text = Gtk.Entry()
+        grid.attach(self.entry_text, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Pinyin", xalign=0), 0, 1, 1, 1)
+        self.entry_code = Gtk.Entry()
+        self.entry_code.set_placeholder_text("syllables apart, e.g. zi pu tao jing")
+        grid.attach(self.entry_code, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Weight", xalign=0), 0, 2, 1, 1)
+        self.entry_weight = Gtk.Entry()
+        self.entry_weight.set_placeholder_text("100")
+        grid.attach(self.entry_weight, 1, 2, 1, 1)
+        page.pack_start(grid, False, False, 0)
+
+        add = Gtk.Button(label="Add entry")
+        add.connect("clicked", self.on_add_entry)
+        page.pack_start(add, False, False, 0)
+
+        self.dict_others = Gtk.Label(label="", xalign=0)
+        self.dict_others.set_line_wrap(True)
+        page.pack_start(self.dict_others, False, False, 0)
+        return scroll
+
+    def fill_dictionary(self):
+        userdict = self.data.get("userdict", {})
+        self.dict_store.clear()
+        for entry in userdict.get("entries", []):
+            self.dict_store.append([entry["text"], entry["code"], entry["weight"]])
+        others = userdict.get("others", [])
+        if others:
+            self.dict_others.set_text(
+                "Also in the store (imported dictionaries, not edited here): "
+                + ", ".join("{} ({} entries)".format(o["name"], o["count"]) for o in others)
+            )
+        else:
+            self.dict_others.set_text("")
+
+    def on_add_entry(self, _button):
+        text = self.entry_text.get_text().strip()
+        code = self.entry_code.get_text().strip()
+        weight = self.entry_weight.get_text().strip()
+        if not text or not code:
+            self.say("Give the entry its word and its pinyin.", failed=True)
+            return
+        args = ["userdict-add", text, code] + ([weight] if weight else [])
+        if self.step(args):
+            self.entry_text.set_text("")
+            self.entry_code.set_text("")
+            self.entry_weight.set_text("")
+            self.say("Entry saved. It is a candidate once the dictionary redeploys.")
+            self.refresh()
+
+    def on_remove_entry(self, _button):
+        selection = self.dict_view.get_selection()
+        model, tree_iter = selection.get_selected()
+        if tree_iter is None:
+            self.say("Choose the entry to remove first.", failed=True)
+            return
+        text, code = model[tree_iter][0], model[tree_iter][1]
+        if self.step(["userdict-remove", text, code]):
+            self.say("Entry removed. It leaves the candidates once the dictionary redeploys.")
+            self.refresh()
+
+    # -- shared small pieces ---------------------------------------------
+
+    def scrolled_page(self):
+        """A page in a scrolled window (the Commands and More pages are long), with its content box."""
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(10)
+        page.set_margin_bottom(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        scroll.add(page)
+        return scroll, page
+
+    def frame_box(self, page, title):
+        frame = Gtk.Frame(label=title)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        frame.add(box)
+        page.pack_start(frame, False, False, 0)
+        return box
+
+    @staticmethod
+    def clear(box):
+        for child in box.get_children():
+            box.remove(child)
+
+    def step(self, args, stdin_text=None):
+        """One write through the tool; False (and the status line says why) when it failed."""
+        ok, out, err = self.run(args, stdin_text=stdin_text)
+        if not ok:
+            self.say(" ".join(args) + " failed: " + (err or out), failed=True)
+        return ok
+
+    # -- Commands page ------------------------------------------------------
+
+    def build_commands_page(self):
+        scroll, page = self.scrolled_page()
+
+        box = self.frame_box(page, "Custom commands")
+        self.command_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.pack_start(self.command_list, False, False, 0)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        add = Gtk.Button(label="Add Command…")
+        add.connect("clicked", self.on_add_command)
+        buttons.pack_start(add, False, False, 0)
+        box.pack_start(buttons, False, False, 0)
+        note = Gtk.Label(
+            label="Once saved, type the Magic Key and its name at the start of any text field, "
+                  "like the built-in commands.", xalign=0)
+        note.set_line_wrap(True)
+        box.pack_start(note, False, False, 0)
+        self.refused_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.pack_start(self.refused_list, False, False, 0)
+
+        agent = self.frame_box(page, "Agent (@agent)")
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        grid.attach(Gtk.Label(label="Hands it to", xalign=0), 0, 0, 1, 1)
+        self.agent_combo = Gtk.ComboBoxText()
+        grid.attach(self.agent_combo, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Custom command", xalign=0), 0, 1, 1, 1)
+        self.agent_command = Gtk.Entry()
+        self.agent_command.set_hexpand(True)
+        self.agent_command.set_placeholder_text("e.g. muse --")
+        grid.attach(self.agent_command, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Claude Code in the background", xalign=0), 0, 2, 1, 1)
+        self.claude_bg_switch = Gtk.Switch()
+        grid.attach(self.claude_bg_switch, 1, 2, 1, 1)
+        grid.attach(Gtk.Label(label="Takes the page along (Chrome)", xalign=0), 0, 3, 1, 1)
+        self.agent_page_switch = Gtk.Switch()
+        grid.attach(self.agent_page_switch, 1, 3, 1, 1)
+        agent.pack_start(grid, False, False, 0)
+        save_agent = Gtk.Button(label="Save agent settings")
+        save_agent.connect("clicked", self.on_save_agent)
+        agent.pack_start(save_agent, False, False, 0)
+
+        notes = self.frame_box(page, "Notes (@note)")
+        ngrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        ngrid.attach(Gtk.Label(label="Save to", xalign=0), 0, 0, 1, 1)
+        self.notes_combo = Gtk.ComboBoxText()
+        self.notes_combo.append("folder", "Folder (Obsidian or any)")
+        self.notes_combo.append("notion", "Notion")
+        ngrid.attach(self.notes_combo, 1, 0, 1, 1)
+        ngrid.attach(Gtk.Label(label="Folder", xalign=0), 0, 1, 1, 1)
+        self.notes_folder = Gtk.Entry()
+        self.notes_folder.set_hexpand(True)
+        ngrid.attach(self.notes_folder, 1, 1, 1, 1)
+        ngrid.attach(Gtk.Label(label="Notion token", xalign=0), 0, 2, 1, 1)
+        token_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.notion_entry = Gtk.Entry()
+        self.notion_entry.set_visibility(False)
+        self.notion_entry.set_hexpand(True)
+        self.notion_entry.set_placeholder_text("Paste an integration token, then Save token")
+        token_box.pack_start(self.notion_entry, True, True, 0)
+        save_token = Gtk.Button(label="Save token")
+        save_token.connect("clicked", self.on_save_notion_token)
+        token_box.pack_start(save_token, False, False, 0)
+        clear_token = Gtk.Button(label="Clear token")
+        clear_token.connect("clicked", self.on_clear_notion_token)
+        token_box.pack_start(clear_token, False, False, 0)
+        ngrid.attach(token_box, 1, 2, 1, 1)
+        self.notion_status = Gtk.Label(label="", xalign=0)
+        ngrid.attach(self.notion_status, 1, 3, 1, 1)
+        notes.pack_start(ngrid, False, False, 0)
+        save_notes = Gtk.Button(label="Save notes settings")
+        save_notes.connect("clicked", self.on_save_notes)
+        notes.pack_start(save_notes, False, False, 0)
+
+        plugins = self.frame_box(page, "Plugins")
+        self.plugin_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        plugins.pack_start(self.plugin_list, False, False, 0)
+
+        extensions = self.frame_box(page, "Script extensions")
+        self.extension_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        extensions.pack_start(self.extension_list, False, False, 0)
+        folders_label = Gtk.Label(label="Folders looked in:", xalign=0)
+        extensions.pack_start(folders_label, False, False, 0)
+        self.folder_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        extensions.pack_start(self.folder_list, False, False, 0)
+        folder_add = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.folder_entry = Gtk.Entry()
+        self.folder_entry.set_hexpand(True)
+        self.folder_entry.set_placeholder_text("~/… path of a folder of scripts")
+        folder_add.pack_start(self.folder_entry, True, True, 0)
+        add_folder = Gtk.Button(label="Add Folder")
+        add_folder.connect("clicked", self.on_add_folder)
+        folder_add.pack_start(add_folder, False, False, 0)
+        extensions.pack_start(folder_add, False, False, 0)
+        return scroll
+
+    def fill_commands(self):
+        data = self.data
+        trigger = data["trigger"]
+        self.clear(self.command_list)
+        for command in data["customCommands"]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            name = Gtk.Label(label=trigger + command["name"], xalign=0)
+            name.set_hexpand(True)
+            row.pack_start(name, True, True, 0)
+            row.pack_start(Gtk.Label(label=command["type"], xalign=0), False, False, 0)
+            if command.get("summary"):
+                row.pack_start(Gtk.Label(label=command["summary"], xalign=0), False, False, 0)
+            edit = Gtk.Button(label="Edit…")
+            edit.connect("clicked", self.on_edit_command, command)
+            row.pack_start(edit, False, False, 0)
+            delete = Gtk.Button(label="Delete")
+            delete.connect("clicked", self.on_delete_command, command["name"])
+            row.pack_start(delete, False, False, 0)
+            self.command_list.pack_start(row, False, False, 0)
+        if not data["customCommands"]:
+            self.command_list.pack_start(Gtk.Label(label="No custom commands yet.", xalign=0), False, False, 0)
+        self.command_list.show_all()
+
+        self.clear(self.refused_list)
+        for index, refused in enumerate(data["refusedCommands"]):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            label = Gtk.Label(label="⚠ {} — can't be read ({})".format(
+                trigger + (refused["name"] or "?"), refused["reason"]), xalign=0)
+            label.set_hexpand(True)
+            row.pack_start(label, True, True, 0)
+            remove = Gtk.Button(label="Remove")
+            remove.connect("clicked", self.on_delete_refused, index)
+            row.pack_start(remove, False, False, 0)
+            self.refused_list.pack_start(row, False, False, 0)
+        self.refused_list.show_all()
+
+        agent = data["agent"]
+        self.agent_combo.remove_all()
+        for kind in agent["kinds"]:
+            self.agent_combo.append(kind, kind)
+        self.agent_combo.set_active_id(agent["kind"])
+        self.agent_command.set_text(agent["command"])
+        self.claude_bg_switch.set_active(agent["claudeInBackground"])
+        self.agent_page_switch.set_active(agent["pageContext"])
+
+        self.extension_state = {bundle["name"]: bundle["enabled"] for bundle in data["extensionBundles"]}
+        self.extension_state.update({ext["id"]: ext["enabled"] for ext in data["extensions"]})
+
+        notes = data["notes"]
+        # Apple Notes is the Mac's own destination and isn't offered here; a config that names it
+        # shows as the folder choice until it's saved otherwise.
+        self.notes_combo.set_active_id(notes["destination"] if notes["destination"] in ("folder", "notion") else "folder")
+        self.notes_folder.set_text(notes["folder"])
+        target = notes["notionLabel"]
+        self.notion_status.set_text(
+            ("Saves under " + target + ". " if target else "")
+            + ("Token set — kept in the keyring." if notes["notionTokenSet"] else "No token set."))
+
+        self.clear(self.plugin_list)
+        for plugin in data["plugins"]:
+            text = "{} {} — {} ({})".format(trigger + plugin["name"], plugin["version"],
+                                            plugin["summary"] or plugin["type"],
+                                            "local" if plugin["local"] else "from the library")
+            self.plugin_list.pack_start(Gtk.Label(label=text, xalign=0), False, False, 0)
+        for skipped in data["skippedPlugins"]:
+            self.plugin_list.pack_start(
+                Gtk.Label(label="⚠ Not loaded, {}: {}".format(skipped["folder"], skipped["reason"]), xalign=0),
+                False, False, 0)
+        if not data["plugins"] and not data["skippedPlugins"]:
+            self.plugin_list.pack_start(Gtk.Label(
+                label="No plugins yet. Plugins are ready-made commands, like @stock for stock quotes.",
+                xalign=0), False, False, 0)
+        self.plugin_list.show_all()
+
+        self.clear(self.extension_list)
+        for bundle in data["extensionBundles"]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            label = Gtk.Label(label="{} {} — bundle".format(bundle["title"], bundle["version"]), xalign=0)
+            label.set_hexpand(True)
+            row.pack_start(label, True, True, 0)
+            switch = Gtk.Switch()
+            switch.set_active(bundle["enabled"])
+            switch.connect("notify::active", self.on_extension_toggled, bundle["name"])
+            row.pack_start(switch, False, False, 0)
+            self.extension_list.pack_start(row, False, False, 0)
+        for extension in data["extensions"]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            label = Gtk.Label(label="{}{} — {}".format(trigger, extension["name"], extension["title"]), xalign=0)
+            label.set_hexpand(True)
+            row.pack_start(label, True, True, 0)
+            switch = Gtk.Switch()
+            switch.set_active(extension["enabled"])
+            switch.connect("notify::active", self.on_extension_toggled, extension["id"])
+            row.pack_start(switch, False, False, 0)
+            self.extension_list.pack_start(row, False, False, 0)
+        for skipped in data["skippedExtensions"]:
+            self.extension_list.pack_start(
+                Gtk.Label(label="⚠ Not loaded, {}: {}".format(skipped["file"], skipped["problem"]), xalign=0),
+                False, False, 0)
+        if not data["extensions"] and not data["extensionBundles"] and not data["skippedExtensions"]:
+            self.extension_list.pack_start(Gtk.Label(
+                label="No extensions yet. Put scripts or extension bundles in a folder below.",
+                xalign=0), False, False, 0)
+        self.extension_list.show_all()
+
+        self.clear(self.folder_list)
+        for folder in data["extensionFolders"]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            label = Gtk.Label(label=folder, xalign=0)
+            label.set_hexpand(True)
+            row.pack_start(label, True, True, 0)
+            remove = Gtk.Button(label="Remove")
+            remove.connect("clicked", self.on_remove_folder, folder)
+            row.pack_start(remove, False, False, 0)
+            self.folder_list.pack_start(row, False, False, 0)
+        self.folder_list.show_all()
+
+    def on_add_command(self, _button):
+        dialog = CommandEditor(self, None)
+        if dialog.run() == Gtk.ResponseType.OK:
+            command = dialog.draft()
+            if command is not None and self.step(["command-set"], stdin_text=json.dumps(command)):
+                self.say("Saved. The engine picks the change up when it restarts.")
+                self.refresh()
+        dialog.destroy()
+
+    def on_edit_command(self, _button, command):
+        dialog = CommandEditor(self, command)
+        if dialog.run() == Gtk.ResponseType.OK:
+            edited = dialog.draft()
+            if edited is not None and self.step(["command-set", command["name"]],
+                                                stdin_text=json.dumps(edited)):
+                self.say("Saved. The engine picks the change up when it restarts.")
+                self.refresh()
+        dialog.destroy()
+
+    def on_delete_command(self, _button, name):
+        if self.step(["command-delete", name]):
+            self.say("Removed " + name + ".")
+            self.refresh()
+
+    def on_delete_refused(self, _button, index):
+        if self.step(["refused-delete", str(index)]):
+            self.say("Removed the unreadable entry.")
+            self.refresh()
+
+    def on_save_agent(self, _button):
+        steps = [["agent-kind", self.agent_combo.get_active_id()]]
+        line = self.agent_command.get_text().strip()
+        if line != self.data["agent"]["command"]:
+            steps.append(["agent-command", line])
+        steps.append(["claude-background", "on" if self.claude_bg_switch.get_active() else "off"])
+        steps.append(["agent-page-context", "on" if self.agent_page_switch.get_active() else "off"])
+        for args in steps:
+            if not self.step(args):
+                return
+        self.say("Saved. The engine picks the change up when it restarts.")
+        self.refresh()
+
+    def on_save_notes(self, _button):
+        destination = self.notes_combo.get_active_id()
+        if destination == "folder":
+            folder = self.notes_folder.get_text().strip()
+            if not folder:
+                self.say("Choose a folder first.", failed=True)
+                return
+            if not self.step(["notes-folder", folder]):
+                return
+        elif not self.step(["notes-destination", destination]):
+            return
+        self.say("Saved. The engine picks the change up when it restarts.")
+        self.refresh()
+
+    def on_save_notion_token(self, _button):
+        token = self.notion_entry.get_text()
+        if not token:
+            self.say("Paste a token first.", failed=True)
+            return
+        ok = self.step(["notion-token", "set"], stdin_text=token + "\n")
+        self.notion_entry.set_text("")
+        if ok:
+            self.say("Notion token kept in the keyring.")
+            self.refresh()
+
+    def on_clear_notion_token(self, _button):
+        if self.step(["notion-token", "clear"]):
+            self.say("Notion token removed.")
+            self.refresh()
+
+    def on_extension_toggled(self, switch, _param, ident):
+        # A refresh rebuilds the switches at their saved state; only a real change writes.
+        state = getattr(self, "extension_state", None)
+        if state is None or switch.get_active() == state.get(ident):
+            return
+        state[ident] = switch.get_active()
+        self.step(["extension-enabled", ident, "on" if switch.get_active() else "off"])
+
+    def on_add_folder(self, _button):
+        folder = self.folder_entry.get_text().strip()
+        if folder and self.step(["extension-folder-add", folder]):
+            self.folder_entry.set_text("")
+            self.say("Folder added.")
+            self.refresh()
+
+    def on_remove_folder(self, _button, folder):
+        if self.step(["extension-folder-remove", folder]):
+            self.say("Folder removed.")
+            self.refresh()
+
+    # -- Week page ----------------------------------------------------------
+
+    def build_week_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        picker = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.week_current = Gtk.RadioButton.new_with_label_from_widget(None, "This Week")
+        self.week_previous = Gtk.RadioButton.new_with_label_from_widget(self.week_current, "Last Week")
+        self.week_current.connect("toggled", self.on_week_toggled)
+        picker.pack_start(self.week_current, False, False, 0)
+        picker.pack_start(self.week_previous, False, False, 0)
+        page.pack_start(picker, False, False, 0)
+        self.week_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.pack_start(self.week_body, False, False, 0)
+        return page
+
+    def on_week_toggled(self, _radio):
+        if hasattr(self, "data"):
+            self.fill_week()
+
+    def fill_week(self):
+        week = self.data["week"]["current" if self.week_current.get_active() else "previous"]
+        counted = self.data["week"]["counted"]
+        self.clear(self.week_body)
+        def line(text):
+            label = Gtk.Label(label=text, xalign=0)
+            label.set_line_wrap(True)
+            self.week_body.pack_start(label, False, False, 0)
+        if not counted:
+            line("Nothing has been counted on this device yet: the Linux engine keeps the week's "
+                 "counts in memory for now, so this page has no file to read.")
+        line("Commands run: {} ({} of them asked an AI)".format(week["commandCount"], week["aiCommandCount"]))
+        line("Characters typed: {}".format(week["charactersTyped"]))
+        line("Pastes from clipboard history: {}".format(week["clipboardPasteCount"]))
+        line("Days used: {} of 7 · Apps used in: {}".format(week["daysUsed"], week["distinctAppCount"]))
+        if week["comparisonPercent"] is not None:
+            line("Compared with the week before: {:+d}%".format(week["comparisonPercent"]))
+        if week["firstRecordedDay"]:
+            line("Counting since {}".format(week["firstRecordedDay"]))
+        if week["topCommands"]:
+            line("Most run:")
+            for command in week["topCommands"]:
+                line("  @{} — {} × ({})".format(command["id"], command["count"], command["source"]))
+        if week["otherCount"]:
+            line("  … and {} more commands, {} runs together".format(week["otherCount"], week["otherTotal"]))
+        line("By day:")
+        for day in week["days"]:
+            line("  {} — {}{}".format(day["date"], day["count"],
+                                      " (today)" if day["today"] else ""))
+        note = Gtk.Label(label="Counts are kept on this device only, in the week's own file; "
+                               "never what was typed.", xalign=0)
+        note.set_line_wrap(True)
+        self.week_body.pack_start(note, False, False, 0)
+        self.week_body.show_all()
+
+    # -- More page ----------------------------------------------------------
+
+    def build_more_page(self):
+        scroll, page = self.scrolled_page()
+
+        voice = self.frame_box(page, "Voice input")
+        vgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        vgrid.attach(Gtk.Label(label="Voice input", xalign=0), 0, 0, 1, 1)
+        self.voice_switch = Gtk.Switch()
+        vgrid.attach(self.voice_switch, 1, 0, 1, 1)
+        vgrid.attach(Gtk.Label(label="Hands-free stops after", xalign=0), 0, 1, 1, 1)
+        self.voice_limit = Gtk.ComboBoxText()
+        vgrid.attach(self.voice_limit, 1, 1, 1, 1)
+        voice.pack_start(vgrid, False, False, 0)
+        vnote = Gtk.Label(label="Hold the right Ctrl to dictate: speech is recognized on this "
+                                "machine by whisper.cpp (its small model), never uploaded. "
+                                "Hands-free is a Mac fn-pair feature; the limit below is kept "
+                                "for the shared config.", xalign=0)
+        vnote.set_line_wrap(True)
+        voice.pack_start(vnote, False, False, 0)
+
+        styles = self.frame_box(page, "Rewrite styles (@improve)")
+        self.style_checks = {}
+        self.style_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        styles.pack_start(self.style_box, False, False, 0)
+        igrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        igrid.attach(Gtk.Label(label="@improve also translates", xalign=0), 0, 0, 1, 1)
+        self.improve_switch = Gtk.Switch()
+        igrid.attach(self.improve_switch, 1, 0, 1, 1)
+        styles.pack_start(igrid, False, False, 0)
+
+        privacy = self.frame_box(page, "Privacy")
+        pgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        pgrid.attach(Gtk.Label(label="Hide sensitive information from the AI", xalign=0), 0, 0, 1, 1)
+        self.redaction_switch = Gtk.Switch()
+        pgrid.attach(self.redaction_switch, 1, 0, 1, 1)
+        self.detector_checks = {}
+        for row, (key, label) in enumerate([
+                ("emails", "Email addresses"), ("phones", "Phone numbers"),
+                ("cards", "Payment card numbers"), ("keys", "API keys and tokens"),
+                ("ips", "IP addresses")], start=1):
+            pgrid.attach(Gtk.Label(label="  Hide " + label.lower(), xalign=0), 0, row, 1, 1)
+            check = Gtk.CheckButton()
+            self.detector_checks[key] = check
+            pgrid.attach(check, 1, row, 1, 1)
+        pgrid.attach(Gtk.Label(label="Words to hide (comma-separated)", xalign=0), 0, 6, 1, 1)
+        self.redaction_words = Gtk.Entry()
+        self.redaction_words.set_hexpand(True)
+        pgrid.attach(self.redaction_words, 1, 6, 1, 1)
+        pgrid.attach(Gtk.Label(label="Learn English words typed", xalign=0), 0, 7, 1, 1)
+        self.learn_switch = Gtk.Switch()
+        pgrid.attach(self.learn_switch, 1, 7, 1, 1)
+        pgrid.attach(Gtk.Label(label="@agent takes the page along", xalign=0), 0, 8, 1, 1)
+        self.more_page_context = Gtk.Label(label="Set on the Commands page", xalign=0)
+        pgrid.attach(self.more_page_context, 1, 8, 1, 1)
+        pgrid.attach(Gtk.Label(label="Update check sends the install ID", xalign=0), 0, 9, 1, 1)
+        self.install_id_switch = Gtk.Switch()
+        pgrid.attach(self.install_id_switch, 1, 9, 1, 1)
+        pgrid.attach(Gtk.Label(label="Remember @question history", xalign=0), 0, 10, 1, 1)
+        self.remember_switch = Gtk.Switch()
+        pgrid.attach(self.remember_switch, 1, 10, 1, 1)
+        privacy.pack_start(pgrid, False, False, 0)
+
+        suggestions = self.frame_box(page, "Suggestions")
+        sgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        sgrid.attach(Gtk.Label(label="Suggestions", xalign=0), 0, 0, 1, 1)
+        self.suggestions_switch = Gtk.Switch()
+        sgrid.attach(self.suggestions_switch, 1, 0, 1, 1)
+        sgrid.attach(Gtk.Label(label="A row inserts", xalign=0), 0, 1, 1, 1)
+        self.suggestions_insert = Gtk.ComboBoxText()
+        sgrid.attach(self.suggestions_insert, 1, 1, 1, 1)
+        suggestions.pack_start(sgrid, False, False, 0)
+
+        typeout = self.frame_box(page, "Type-out")
+        tgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        tgrid.attach(Gtk.Label(label="Type results out character by character", xalign=0), 0, 0, 1, 1)
+        self.typeout_switch = Gtk.Switch()
+        tgrid.attach(self.typeout_switch, 1, 0, 1, 1)
+        tgrid.attach(Gtk.Label(label="Characters a second", xalign=0), 0, 1, 1, 1)
+        self.typeout_rate = Gtk.SpinButton()
+        self.typeout_rate.set_range(0.2, 100)
+        self.typeout_rate.set_increments(0.5, 5)
+        self.typeout_rate.set_digits(1)
+        tgrid.attach(self.typeout_rate, 1, 1, 1, 1)
+        tgrid.attach(Gtk.Label(label="Speed up and slow down (like a person)", xalign=0), 0, 2, 1, 1)
+        self.typeout_varies = Gtk.Switch()
+        tgrid.attach(self.typeout_varies, 1, 2, 1, 1)
+        tgrid.attach(Gtk.Label(label="Make occasional typos and fix them", xalign=0), 0, 3, 1, 1)
+        self.typeout_mistakes = Gtk.Switch()
+        tgrid.attach(self.typeout_mistakes, 1, 3, 1, 1)
+        typeout.pack_start(tgrid, False, False, 0)
+        tnote = Gtk.Label(label="The Linux engine commits results at once for now (PARITY gap 11); "
+                                "these are the same settings the Mac writes.", xalign=0)
+        tnote.set_line_wrap(True)
+        typeout.pack_start(tnote, False, False, 0)
+
+        updates = self.frame_box(page, "Updates")
+        ugrid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        ugrid.attach(Gtk.Label(label="Check for updates", xalign=0), 0, 0, 1, 1)
+        self.updates_switch = Gtk.Switch()
+        ugrid.attach(self.updates_switch, 1, 0, 1, 1)
+        ugrid.attach(Gtk.Label(label="Notify about a new version", xalign=0), 0, 1, 1, 1)
+        self.notify_switch = Gtk.Switch()
+        ugrid.attach(self.notify_switch, 1, 1, 1, 1)
+        updates.pack_start(ugrid, False, False, 0)
+        unote = Gtk.Label(label="There is no Linux updater yet (PARITY gap 13); these are the same "
+                                "switches the Mac writes.", xalign=0)
+        unote.set_line_wrap(True)
+        updates.pack_start(unote, False, False, 0)
+
+        profiles = self.frame_box(page, "Per-app profiles")
+        self.profile_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        profiles.pack_start(self.profile_list, False, False, 0)
+        add_row = Gtk.Grid(column_spacing=10, row_spacing=8)
+        add_row.attach(Gtk.Label(label="App id", xalign=0), 0, 0, 1, 1)
+        self.profile_app = Gtk.Entry()
+        self.profile_app.set_hexpand(True)
+        self.profile_app.set_placeholder_text("e.g. com.example.app")
+        add_row.attach(self.profile_app, 1, 0, 1, 1)
+        add_row.attach(Gtk.Label(label="No AI in this app", xalign=0), 0, 1, 1, 1)
+        self.profile_noai = Gtk.Switch()
+        add_row.attach(self.profile_noai, 1, 1, 1, 1)
+        add_row.attach(Gtk.Label(label="A suggestion row inserts", xalign=0), 0, 2, 1, 1)
+        self.profile_insert = Gtk.ComboBoxText()
+        add_row.attach(self.profile_insert, 1, 2, 1, 1)
+        profiles.pack_start(add_row, False, False, 0)
+        add_profile = Gtk.Button(label="Add / save this app's profile")
+        add_profile.connect("clicked", self.on_save_profile)
+        profiles.pack_start(add_profile, False, False, 0)
+
+        save = Gtk.Button(label="Save More settings")
+        save.connect("clicked", self.on_save_more)
+        page.pack_start(save, False, False, 0)
+        return scroll
+
+    def fill_more(self):
+        data = self.data
+        voice = data["voice"]
+        self.voice_switch.set_active(voice["on"])
+        self.voice_limit.remove_all()
+        for minutes in voice["limitChoices"]:
+            self.voice_limit.append(str(minutes), "{} min".format(minutes))
+        self.voice_limit.set_active_id(str(voice["limitMinutes"]))
+
+        styles = data["rewriteStyles"]
+        self.clear(self.style_box)
+        self.style_checks = {}
+        for entry in styles["catalog"]:
+            check = Gtk.CheckButton(label="{} — {}".format(entry["name"], entry["summary"]))
+            check.set_active(entry["name"] in styles["enabled"])
+            self.style_checks[entry["name"]] = check
+            self.style_box.pack_start(check, False, False, 0)
+        self.style_box.show_all()
+        self.improve_switch.set_active(styles["improveTranslates"])
+
+        redaction = data["redaction"]
+        self.redaction_switch.set_active(redaction["enabled"])
+        for key, check in self.detector_checks.items():
+            check.set_active(redaction[key])
+        self.redaction_words.set_text(", ".join(redaction["words"]))
+        privacy = data["privacy"]
+        self.learn_switch.set_active(privacy["learnsEnglishWords"])
+        self.install_id_switch.set_active(privacy["sendsInstallID"])
+        self.remember_switch.set_active(privacy["rememberQuestions"])
+
+        suggestions = data["suggestions"]
+        self.suggestions_switch.set_active(suggestions["on"])
+        self.fill_insert_combo(self.suggestions_insert, suggestions["insertChoices"], suggestions["insert"])
+        self.fill_insert_combo(self.profile_insert, suggestions["insertChoices"], None, with_off=True)
+
+        typeout = data["typeOut"]
+        self.typeout_switch.set_active(typeout["on"])
+        self.typeout_rate.set_value(typeout["rate"])
+        self.typeout_varies.set_active(typeout["varies"])
+        self.typeout_mistakes.set_active(typeout["mistakes"])
+
+        updates = data["updates"]
+        self.updates_switch.set_active(updates["check"])
+        self.notify_switch.set_active(updates["notify"])
+
+        self.clear(self.profile_list)
+        for profile in data["appProfiles"]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            text = profile["app"] + (" · no AI" if profile["noAI"] else "") \
+                + (" · inserts: " + profile["insert"] if profile["insert"] else "")
+            label = Gtk.Label(label=text, xalign=0)
+            label.set_hexpand(True)
+            row.pack_start(label, True, True, 0)
+            delete = Gtk.Button(label="Delete")
+            delete.connect("clicked", self.on_delete_profile, profile["app"])
+            row.pack_start(delete, False, False, 0)
+            self.profile_list.pack_start(row, False, False, 0)
+        if not data["appProfiles"]:
+            self.profile_list.pack_start(Gtk.Label(label="No per-app profiles.", xalign=0), False, False, 0)
+        self.profile_list.show_all()
+
+    @staticmethod
+    def fill_insert_combo(combo, choices, current, with_off=False):
+        combo.remove_all()
+        combo.append("default", "Source's default" if not with_off else "Same as everywhere")
+        for choice in choices:
+            combo.append(choice, choice)
+        if with_off:
+            combo.append("off", "Off")
+        combo.set_active_id(current if current in choices else "default")
+
+    def on_save_more(self, _button):
+        chosen = [name for name, check in self.style_checks.items() if check.get_active()]
+        # The catalog's order is the list's order on the Mac too (its toggles keep the user's
+        # order; a fresh pick here has none to keep, so the catalog's stands).
+        catalog = [entry["name"] for entry in self.data["rewriteStyles"]["catalog"]]
+        chosen.sort(key=lambda name: catalog.index(name) if name in catalog else len(catalog))
+        steps = [
+            ["voice", "on" if self.voice_switch.get_active() else "off"],
+            ["voice-limit", self.voice_limit.get_active_id()],
+            ["rewrite-styles", ",".join(chosen)],
+            ["improve-translates", "on" if self.improve_switch.get_active() else "off"],
+            ["redaction", "on" if self.redaction_switch.get_active() else "off"],
+            ["redaction-words", self.redaction_words.get_text()],
+            ["learn-english", "on" if self.learn_switch.get_active() else "off"],
+            ["install-id", "on" if self.install_id_switch.get_active() else "off"],
+            ["remember-questions", "on" if self.remember_switch.get_active() else "off"],
+            ["suggestions", "on" if self.suggestions_switch.get_active() else "off"],
+            ["suggestions-insert", self.suggestions_insert.get_active_id() or "default"],
+            ["type-out", "on" if self.typeout_switch.get_active() else "off"],
+            ["type-out-rate", str(self.typeout_rate.get_value())],
+            ["type-out-varies", "on" if self.typeout_varies.get_active() else "off"],
+            ["type-out-mistakes", "on" if self.typeout_mistakes.get_active() else "off"],
+            ["check-updates", "on" if self.updates_switch.get_active() else "off"],
+            ["notify-updates", "on" if self.notify_switch.get_active() else "off"],
+        ]
+        for key, check in self.detector_checks.items():
+            steps.append(["redaction-detector", key, "on" if check.get_active() else "off"])
+        for args in steps:
+            if not self.step(args):
+                return
+        self.say("Saved. The engine picks the change up when it restarts.")
+        self.refresh()
+
+    def on_save_profile(self, _button):
+        app = self.profile_app.get_text().strip()
+        if not app:
+            self.say("Write the app's id first.", failed=True)
+            return
+        if not self.step(["app-profile", app, "no-ai", "on" if self.profile_noai.get_active() else "off"]):
+            return
+        choice = self.profile_insert.get_active_id() or "default"
+        if not self.step(["app-profile", app, "suggestions-insert", choice]):
+            return
+        self.say("Saved " + app + "'s profile.")
+        self.refresh()
+
+    def on_delete_profile(self, _button, app):
+        if self.step(["app-profile", app, "delete"]):
+            self.say("Removed " + app + "'s profile.")
+            self.refresh()
+
+    # -- About page -----------------------------------------------------------
+
+    def build_about_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.set_margin_top(16)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        name = Gtk.Label(label="AllInOneIME", xalign=0.5)
+        name.get_style_context().add_class("title-2")
+        page.pack_start(name, False, False, 0)
+        self.about_version = Gtk.Label(label="", xalign=0.5)
+        page.pack_start(self.about_version, False, False, 0)
+        page.pack_start(Gtk.Label(label="© 2026 MicroZ LLC · FSL-1.1-ALv2", xalign=0.5), False, False, 0)
+        links = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        links.set_halign(Gtk.Align.CENTER)
+        for label, uri in [
+                ("Website", "https://allinoneime.com"),
+                ("Documentation", "https://allinoneime.com/docs"),
+                ("Changelog", "https://github.com/MicroZ-LLC/AllInOneIME/releases"),
+                ("Source code", "https://github.com/MicroZ-LLC/AllInOneIME")]:
+            links.pack_start(Gtk.LinkButton(uri=uri, label=label), False, False, 0)
+        page.pack_start(links, False, False, 0)
+        self.about_paths = Gtk.Label(label="", xalign=0)
+        self.about_paths.set_line_wrap(True)
+        self.about_paths.set_selectable(True)
+        page.pack_start(self.about_paths, False, False, 0)
+        return page
+
+    def fill_about(self):
+        about = self.data["about"]
+        self.about_version.set_text("Version " + about["version"])
+        self.about_paths.set_text(
+            "Config: {}\nData: {}\nPlugins: {}".format(
+                about["configPath"], about["dataPath"], about["pluginsPath"]))
+
+
+class CommandEditor(Gtk.Dialog):
+    """One custom command's editor, the Mac editor's fields: name, what it does (one of the six
+    kinds), a description, its icon and color names, and the kind's own fields. It starts from the
+    command as saved (an edit keeps what the form doesn't show — a source's `minChars`, a stdin of
+    its own — as the Mac's `kept(as:)` does), and `draft()` gives the definition as the form has it,
+    or None when a field can't be read (the command line's quotes, the insert templates' JSON)."""
+
+    TYPES = [
+        ("prompt", "AI instruction"), ("run", "Run a program"), ("terminal", "Run in Terminal"),
+        ("link", "Open a web page"), ("snippet", "Insert text"), ("suggestions", "Suggestions"),
+    ]
+    # What each kind's body field holds, and its label.
+    BODY = {
+        "prompt": ("prompt", "Instruction for the AI"),
+        "run": ("command", "Command"),
+        "terminal": ("command", "Command"),
+        "link": ("url", "Address (https://…, with {input})"),
+        "snippet": ("text", "Insert text"),
+        "suggestions": ("command", "Command"),
+    }
+
+    def __init__(self, parent, command):
+        super().__init__(title="Custom Command", transient_for=parent, modal=True)
+        self.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        self.add_button("Save", Gtk.ResponseType.OK)
+        self.set_default_size(520, 480)
+        self.original = command
+        command = command or {"name": "", "type": "prompt"}
+
+        box = self.get_content_area()
+        box.set_spacing(8)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        grid.attach(Gtk.Label(label="Name", xalign=0), 0, 0, 1, 1)
+        self.name_entry = Gtk.Entry()
+        self.name_entry.set_text(command["name"])
+        self.name_entry.set_placeholder_text("Letters only, e.g. py")
+        grid.attach(self.name_entry, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="What it does", xalign=0), 0, 1, 1, 1)
+        self.type_combo = Gtk.ComboBoxText()
+        for raw, label in self.TYPES:
+            self.type_combo.append(raw, label)
+        self.type_combo.set_active_id(command["type"])
+        self.type_combo.connect("changed", self.on_type_changed)
+        grid.attach(self.type_combo, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Description", xalign=0), 0, 2, 1, 1)
+        self.summary_entry = Gtk.Entry()
+        self.summary_entry.set_text(command.get("summary") or "")
+        self.summary_entry.set_placeholder_text("Shown in the command list (optional)")
+        grid.attach(self.summary_entry, 1, 2, 1, 1)
+        grid.attach(Gtk.Label(label="Icon", xalign=0), 0, 3, 1, 1)
+        self.icon_entry = Gtk.Entry()
+        self.icon_entry.set_text(command.get("icon") or "")
+        self.icon_entry.set_placeholder_text("Default — a symbol's name or one emoji")
+        grid.attach(self.icon_entry, 1, 3, 1, 1)
+        grid.attach(Gtk.Label(label="Color", xalign=0), 0, 4, 1, 1)
+        self.color_entry = Gtk.Entry()
+        self.color_entry.set_text(command.get("color") or "")
+        self.color_entry.set_placeholder_text("Default — a color's name or #RRGGBB")
+        grid.attach(self.color_entry, 1, 4, 1, 1)
+        box.pack_start(grid, False, False, 0)
+
+        self.body_label = Gtk.Label(label="", xalign=0)
+        box.pack_start(self.body_label, False, False, 0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_min_content_height(90)
+        self.body_view = Gtk.TextView()
+        self.body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        scroll.add(self.body_view)
+        box.pack_start(scroll, False, False, 0)
+
+        self.extra = Gtk.Grid(column_spacing=10, row_spacing=8)
+        self.extra.attach(Gtk.Label(label="Send the text to standard input", xalign=0), 0, 0, 1, 1)
+        self.stdin_switch = Gtk.Switch()
+        self.extra.attach(self.stdin_switch, 1, 0, 1, 1)
+        self.extra.attach(Gtk.Label(label="Stop after (seconds)", xalign=0), 0, 1, 1, 1)
+        self.timeout_spin = Gtk.SpinButton()
+        self.timeout_spin.set_range(1, 120)
+        self.timeout_spin.set_increments(1, 5)
+        self.extra.attach(self.timeout_spin, 1, 1, 1, 1)
+        self.extra.attach(Gtk.Label(label="Type English letters (code, paths)", xalign=0), 0, 2, 1, 1)
+        self.latin_combo = Gtk.ComboBoxText()
+        self.latin_combo.append("default", "Default")
+        self.latin_combo.append("on", "On")
+        self.latin_combo.append("off", "Off")
+        self.extra.attach(self.latin_combo, 1, 2, 1, 1)
+        self.extra.attach(Gtk.Label(label="Prefix (suggestions)", xalign=0), 0, 3, 1, 1)
+        self.prefix_entry = Gtk.Entry()
+        self.extra.attach(self.prefix_entry, 1, 3, 1, 1)
+        self.extra.attach(Gtk.Label(label="Also run with what follows", xalign=0), 0, 4, 1, 1)
+        self.query_switch = Gtk.Switch()
+        self.extra.attach(self.query_switch, 1, 4, 1, 1)
+        self.extra.attach(Gtk.Label(label="…from this many characters", xalign=0), 0, 5, 1, 1)
+        self.query_min_spin = Gtk.SpinButton()
+        self.query_min_spin.set_range(1, 20)
+        self.query_min_spin.set_increments(1, 1)
+        self.extra.attach(self.query_min_spin, 1, 5, 1, 1)
+        self.extra.attach(Gtk.Label(label="Run the list again every", xalign=0), 0, 6, 1, 1)
+        self.refresh_entry = Gtk.Entry()
+        self.refresh_entry.set_placeholder_text("1h")
+        self.extra.attach(self.refresh_entry, 1, 6, 1, 1)
+        self.extra.attach(Gtk.Label(label="Insert templates (JSON)", xalign=0), 0, 7, 1, 1)
+        self.insert_entry = Gtk.Entry()
+        self.insert_entry.set_placeholder_text('{"default": "{arg}"}')
+        self.extra.attach(self.insert_entry, 1, 7, 1, 1)
+        box.pack_start(self.extra, False, False, 0)
+
+        self.fill(command)
+        box.show_all()
+        self.on_type_changed(self.type_combo)
+
+    def fill(self, command):
+        kind = command["type"]
+        if kind == "prompt":
+            body = command.get("prompt") or ""
+        elif kind == "link":
+            body = command.get("url") or ""
+        elif kind == "snippet":
+            body = command.get("text") or ""
+        else:
+            body = shlex.join(command.get("argv") or [])
+        self.body_view.get_buffer().set_text(body)
+        self.stdin_switch.set_active(command.get("stdin") is not None)
+        self.timeout_spin.set_value(command.get("timeoutSeconds") or 10)
+        ascii_value = command.get("ascii")
+        self.latin_combo.set_active_id("default" if ascii_value is None else "on" if ascii_value else "off")
+        self.prefix_entry.set_text(command.get("prefix") or "")
+        self.query_switch.set_active(bool(command.get("query")))
+        self.query_min_spin.set_value(command.get("queryMinChars") or 3)
+        self.refresh_entry.set_text(command.get("refresh") or "")
+        insert = command.get("insert")
+        self.insert_entry.set_text("" if insert is None else json.dumps(insert, ensure_ascii=False))
+
+    def on_type_changed(self, _combo):
+        kind = self.type_combo.get_active_id()
+        self.body_label.set_text(self.BODY[kind][1])
+        # The kind's own rows only (the grid's rows, in the order they were attached).
+        rows = {"run": [0, 1, 2], "terminal": [2], "suggestions": [1, 3, 4, 5, 6, 7],
+                "prompt": [2], "link": [2], "snippet": []}[kind]
+        for row in range(8):
+            for column in range(2):
+                child = self.extra.get_child_at(column, row)
+                if child is not None:
+                    child.set_visible(row in rows)
+
+    def body_text(self):
+        buffer = self.body_view.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+
+    def draft(self):
+        kind = self.type_combo.get_active_id()
+        original = self.original or {}
+        # Same kind: start from what was saved, so what the form doesn't show is kept; another
+        # kind: only the name, description, icon and color carry over (the core's `kept(as:)`).
+        command = dict(original) if original.get("type") == kind else {}
+        command["name"] = self.name_entry.get_text().strip().lower()
+        command["type"] = kind
+        summary = self.summary_entry.get_text().strip()
+        if summary:
+            command["summary"] = summary
+        else:
+            command.pop("summary", None)
+        for key, entry in [("icon", self.icon_entry), ("color", self.color_entry)]:
+            value = entry.get_text().strip()
+            if value:
+                command[key] = value
+            else:
+                command.pop(key, None)
+        body = self.body_text()
+        try:
+            argv = shlex.split(body) if kind in ("run", "terminal", "suggestions") else None
+        except ValueError:
+            return None
+        if kind == "prompt":
+            command["prompt"] = body.strip()
+        elif kind == "link":
+            command["url"] = body.strip()
+        elif kind == "snippet":
+            command["text"] = body
+        else:
+            command["argv"] = argv
+        if kind == "run":
+            if self.stdin_switch.get_active():
+                command.setdefault("stdin", "{input}\n")
+            else:
+                command.pop("stdin", None)
+            self.apply_timeout(command)
+        if kind == "suggestions":
+            command["prefix"] = self.prefix_entry.get_text().strip()
+            if self.query_switch.get_active():
+                command["query"] = True
+                command["queryMinChars"] = int(self.query_min_spin.get_value())
+            else:
+                command.pop("query", None)
+                command.pop("queryMinChars", None)
+            refresh = self.refresh_entry.get_text().strip()
+            if refresh and refresh != "1h":
+                command["refresh"] = refresh
+            else:
+                command.pop("refresh", None)
+            self.apply_timeout(command)
+            insert_text = self.insert_entry.get_text().strip()
+            if insert_text:
+                try:
+                    command["insert"] = json.loads(insert_text)
+                except ValueError:
+                    return None
+            else:
+                command.pop("insert", None)
+        if kind not in ("snippet", "suggestions"):
+            latin = self.latin_combo.get_active_id()
+            default = kind in ("run", "terminal")
+            if latin == "default" or (latin == "on") == default:
+                command.pop("ascii", None)
+            else:
+                command["ascii"] = latin == "on"
+        return command
+
+    def apply_timeout(self, command):
+        timeout = self.timeout_spin.get_value()
+        if timeout != 10:
+            command["timeoutSeconds"] = timeout
+        else:
+            command.pop("timeoutSeconds", None)
+
+
+def main():
+    tool = find_config_tool()
+    if not tool:
+        print("allinoneime-settings: allinoneime-config not found", file=sys.stderr)
+        return 1
+    window = SettingsWindow(tool)
+    window.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

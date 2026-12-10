@@ -1,0 +1,6 @@
+
+(xfce4-terminal:69568): dbind-WARNING **: 22:43:09.438: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+
+(xfce4-terminal:69568): xfce4-terminal-WARNING **: 22:43:09.504: Failed to connect to session manager: Failed to connect to the session manager: SESSION_MANAGER environment variable not defined
+
+(xfce4-terminal:69568): IBUS-WARNING **: 22:43:09.667: xfce4-terminal has no capability of surrounding-text feature

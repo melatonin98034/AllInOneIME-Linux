@@ -1,0 +1,6 @@
+{"time": "21:56:59", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "kind": "autocomplete", "authorization_present": false, "messages": 1, "last_user_excerpt": "<before>今天天气不错</before>"}
+{"time": "22:00:32", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "kind": "autocomplete", "authorization_present": true, "messages": 2, "last_user_excerpt": "<before>今天天气不错</before>"}
+{"time": "22:00:37", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "kind": "autocomplete", "authorization_present": true, "messages": 2, "last_user_excerpt": "<before>今天天气不错，我们下午去公园散步吧</before>"}
+{"time": "22:01:03", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "kind": "command", "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错"}
+{"time": "22:01:29", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "kind": "command", "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错"}
+{"time": "22:01:34", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "kind": "autocomplete", "authorization_present": true, "messages": 2, "last_user_excerpt": "<before>今天天气晴朗，正是出门走走的好时候。</before>"}

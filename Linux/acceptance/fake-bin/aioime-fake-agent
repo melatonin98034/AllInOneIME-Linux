@@ -1,0 +1,15 @@
+#!/bin/bash
+# Acceptance fake for @agent's terminal launch (round 7): stands in for a coding-agent CLI.
+# Logs its argv to $FAKE_LOG/agent-terminal.log, prints a banner naming what it was handed,
+# then stays alive so the terminal window (and this process) can be observed.
+LOG="${FAKE_LOG:-/tmp}/agent-terminal.log"
+{
+  echo "launched pid=$$ cwd=$PWD"
+  printf 'argv:'
+  printf ' <%s>' "$@"
+  echo
+} >> "$LOG"
+echo "aioime-fake-agent running (pid $$)"
+echo "first message: $*"
+echo "This window stays open; the real agent would work here."
+sleep 600
