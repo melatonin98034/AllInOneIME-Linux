@@ -158,15 +158,33 @@ install -m 644 "$LINUX/../Core/Sources/CQuickJS/LICENSE" "$DOCDIR/licenses/quick
 CRYPTO_CHECKOUT="$LINUX/.build/checkouts/swift-crypto"
 install -m 644 "$CRYPTO_CHECKOUT/LICENSE.txt" "$DOCDIR/licenses/swift-crypto-LICENSE.txt"
 install -m 644 "$CRYPTO_CHECKOUT/NOTICE.txt" "$DOCDIR/licenses/swift-crypto-NOTICE.txt"
-for bundled in CCryptoBoringSSL CXKCP; do
-    found=0
-    for f in "$CRYPTO_CHECKOUT/Sources/$bundled"/LICENSE* "$CRYPTO_CHECKOUT/Sources/$bundled"/COPYING*; do
-        [ -f "$f" ] || continue
-        install -m 644 "$f" "$DOCDIR/licenses/swift-crypto-$bundled-$(basename "$f")"
-        found=1
-    done
-    [ "$found" = 1 ] || echo "warning: no license file in swift-crypto's Sources/$bundled; its notice is swift-crypto's NOTICE.txt only" >&2
-done
+# swift-crypto vendors BoringSSL and XKCP without their LICENSE files. BoringSSL (and the Fiat
+# Cryptography code under its third_party/fiat) is under Apache-2.0, the license already shipped as
+# swift-crypto-LICENSE.txt; XKCP's Keccak code is dedicated to the public domain under CC0 1.0. Ship
+# the record of which upstream revisions were vendored, and a notice that says so.
+install -m 644 "$CRYPTO_CHECKOUT/Sources/CCryptoBoringSSL/hash.txt" "$DOCDIR/licenses/swift-crypto-CCryptoBoringSSL-revision.txt"
+install -m 644 "$CRYPTO_CHECKOUT/Sources/CXKCP/vendored-sources.txt" "$DOCDIR/licenses/swift-crypto-CXKCP-vendored-sources.txt"
+grep -q 'Licensed under the Apache License, Version 2.0' "$CRYPTO_CHECKOUT/Sources/CCryptoBoringSSL/crypto/mem.cc" \
+    || { echo "error: swift-crypto's BoringSSL is no longer marked Apache-2.0; recheck its license" >&2; exit 1; }
+grep -q 'publicdomain/zero/1.0' "$CRYPTO_CHECKOUT/Sources/CXKCP/FIPS202-opt64/KeccakHash.c" \
+    || { echo "error: swift-crypto's XKCP is no longer marked CC0; recheck its license" >&2; exit 1; }
+cat > "$DOCDIR/licenses/swift-crypto-bundled-NOTICE" <<'BUNDLED'
+swift-crypto bundles two third-party C libraries, compiled into allinoneime-ibus and
+allinoneime-config.
+
+BoringSSL (https://boringssl.googlesource.com/boringssl), at the revision named in
+swift-crypto-CCryptoBoringSSL-revision.txt.
+Copyright The BoringSSL Authors and The OpenSSL Project Authors.
+Licensed under the Apache License, Version 2.0; the license text is swift-crypto-LICENSE.txt.
+This includes code generated from Fiat Cryptography (third_party/fiat), which upstream offers
+under the MIT, Apache-2.0 or BSD-1-Clause license, here used under Apache-2.0.
+
+XKCP, the eXtended Keccak Code Package (https://github.com/XKCP/XKCP), the files listed in
+swift-crypto-CXKCP-vendored-sources.txt.
+Keccak designed by Guido Bertoni, Joan Daemen, Michael Peeters and Gilles Van Assche.
+The implementers have waived all copyright and related or neighboring rights to this code
+under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/).
+BUNDLED
 # ICU, inside the Swift runtime's lib_FoundationICU: the toolchain's own copy of its license, where
 # the toolchain carries one.
 ICU_LICENSE="$(find "$(dirname "$SWIFT")/../share" -iname 'LICENSE*' -ipath '*icu*' -print -quit 2>/dev/null || true)"
@@ -196,8 +214,8 @@ Copyright: 2026 MicroZ LLC; and the third-party code compiled into them:
  swift-crypto)
 License: FSL-1.1-ALv2 (see licenses/AllInOneIME-LICENSE) for MicroZ LLC's code; MIT for QuickJS
  (licenses/quickjs-LICENSE); Apache-2.0 for swift-crypto (licenses/swift-crypto-LICENSE.txt and
- licenses/swift-crypto-NOTICE.txt); BoringSSL and XKCP under the licenses in
- licenses/swift-crypto-CCryptoBoringSSL-* and licenses/swift-crypto-CXKCP-*
+ licenses/swift-crypto-NOTICE.txt); BoringSSL under Apache-2.0 and XKCP under CC0 1.0, as set out
+ in licenses/swift-crypto-bundled-NOTICE
 
 Files: usr/lib/allinoneime/librime.so.1.16.1
 Copyright: RIME Developers, and the authors of the librime-lua, librime-octagram and
