@@ -64,6 +64,9 @@ func dumpJSON(_ config: Config) -> String {
             "maxLimit": Config.clipboardHistoryLimits.upperBound,
         ],
     ].merging(pagesDump(config)) { _, new in new }
+        .merging(SettingsSupport.inputFieldsDump(
+            config, awsProfileNames: AIConfig.awsProfiles().map(\.name),
+            rimeFolder: LinuxPaths.rimeUserDir.path)) { _, new in new }
     // A dump that can't be encoded is an error the window must hear (its exit code and
     // stderr), never a silent "{}" it would render as every setting at its default.
     guard let data = try? JSONSerialization.data(withJSONObject: view, options: [.sortedKeys]),

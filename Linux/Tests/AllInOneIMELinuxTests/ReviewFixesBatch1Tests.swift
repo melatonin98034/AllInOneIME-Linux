@@ -228,12 +228,13 @@ import Testing
             nonisolated(unsafe) static var offset: Int32 = 0
             nonisolated(unsafe) static var count: Int32 = 0
             nonisolated(unsafe) static var highlighted: Int32 = 0
+            nonisolated(unsafe) static var horizontal: Int32 = 0
         }
         let callbacks = AioimeCallbacks(
             userdata: nil,
             commit: { _, _ in },
             preedit: { _, _, value, _, _ in Captured.cursor = value },
-            candidates: { _, _, _, _, value, _ in Captured.highlighted = value },
+            candidates: { _, _, _, _, value, _, horizontal in Captured.highlighted = value; Captured.horizontal = horizontal },
             auxiliary: { _, _, _ in },
             deleteSurrounding: { _, value, amount in Captured.offset = value; Captured.count = amount },
             wake: { _ in })
@@ -243,7 +244,8 @@ import Testing
         client.deleteSurroundingText(offset: Int.min, count: Int.max)
         #expect(Captured.offset == Int32.min)
         #expect(Captured.count == Int32.max)
-        client.updateCandidates([(text: "a", comment: "")], highlighted: Int.max, visible: true)
+        client.updateCandidates([(text: "a", comment: "")], highlighted: Int.max, visible: true, horizontal: true)
         #expect(Captured.highlighted == Int32.max)
+        #expect(Captured.horizontal == 1)
     }
 }

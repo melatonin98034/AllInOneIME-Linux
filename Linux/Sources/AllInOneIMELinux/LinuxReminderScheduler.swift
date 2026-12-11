@@ -31,7 +31,7 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     private let systemdDir: URL
     private let systemdAvailable: @Sendable () -> Bool
     private let toolPath: String
-    private let notify: @Sendable (String, String) -> Void
+    private let notify: @Sendable (LinuxDesktopNotification.Content) -> Void
     /// The systemctl calls, in order, each waited for: a `daemon-reload` must have landed before
     /// the `enable` that names the new unit, and neither may hold the engine's thread.
     private let systemctlQueue = DispatchQueue(label: "allinoneime.reminder-systemctl", qos: .utility)
@@ -43,7 +43,9 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
                 systemdDir: URL = LinuxReminderScheduler.defaultSystemdDir(),
                 systemdAvailable: @escaping @Sendable () -> Bool = { LinuxReminderScheduler.userManagerAnswers() },
                 toolPath: String = LinuxReminderScheduler.defaultToolPath(),
-                notify: @escaping @Sendable (String, String) -> Void = { LinuxDesktopNotification.send(title: $0, body: $1) }) {
+                notify: @escaping @Sendable (LinuxDesktopNotification.Content) -> Void = {
+                    LinuxDesktopNotification.send($0)
+                }) {
         self.store = store
         self.systemdDir = systemdDir
         self.systemdAvailable = systemdAvailable
@@ -272,12 +274,20 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     public func fire(id: String, now: Date = Date()) -> Bool {
         guard let stored = store.reminder(id: id), stored.fired == nil, stored.hasTime else { return false }
         guard store.markFired(id: id, at: now) else { return false }
-        // Generic words only: the reminder's title would travel in notify-send's argv.
-        notify("AllInOneIME", tr("提醒时间到了", "Reminder due"))
+        notify(Self.dueNotification(for: stored))
         // Its timer has done its work: taken down off this thread, so no unit outlives its
         // reminder (and a Persistent timer can't fire it again at the next login).
         systemctlQueue.async { [self] in cleanupUnits() }
         return true
+    }
+
+    /// What a due reminder's notification says: the reminder's own words as the title, over
+    /// D-Bus, where they never enter a process's argv — and, where no notification server
+    /// answers and the fallback tool's argv is the only way, the generic words it carried
+    /// before the D-Bus send existed.
+    static func dueNotification(for stored: LinuxReminderStore.Stored) -> LinuxDesktopNotification.Content {
+        let due = tr("提醒时间到了", "Reminder due")
+        return .init(title: stored.title, body: due, fallbackTitle: "AllInOneIME", fallbackBody: due)
     }
 
     /// Every alarm whose time has come, fired: the watcher's pass. What fired, soonest first.

@@ -619,7 +619,7 @@ public final class SessionBridge: @unchecked Sendable {
     private func showPanel(_ model: PanelModel?) {
         guard let model else {
             client.updatePreedit("", cursor: 0, visible: false)
-            client.updateCandidates([], highlighted: nil, visible: false)
+            client.updateCandidates([], highlighted: nil, visible: false, horizontal: false)
             panelPreeditShown = false
             panelHighlighted = nil
             updateKeyHints(nil)
@@ -640,7 +640,7 @@ public final class SessionBridge: @unchecked Sendable {
         }
         let rows = model.rows.map { (text: $0.text, comment: $0.comment) }
         panelHighlighted = rows.isEmpty ? nil : model.highlighted
-        client.updateCandidates(rows, highlighted: model.highlighted, visible: !rows.isEmpty)
+        client.updateCandidates(rows, highlighted: model.highlighted, visible: !rows.isEmpty, horizontal: model.horizontal)
         updateKeyHints(model)
     }
 

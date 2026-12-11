@@ -76,6 +76,98 @@ import Testing
                                    dataDir: root.appendingPathComponent("nodata")).isEmpty)
     }
 
+    @Test func charsetOnlyValuesDecodeFromTheirRawBytes() throws {
+        // vCard 2.1 with a bare CHARSET= and no ENCODING=: the raw bytes after the colon are in
+        // that charset. The file as a whole isn't UTF-8 (the GB2312 names), so it is read
+        // byte-preserving and each value decoded by its own charset.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("home")
+        let folder = home.appendingPathComponent(".local/share/contacts")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var data = Data()
+        func card(_ head: String, _ nameBytes: [UInt8], _ email: String) {
+            data.append(Data("BEGIN:VCARD\nVERSION:2.1\n\(head):".utf8))
+            data.append(Data(nameBytes))
+            data.append(Data("\nEMAIL:\(email)\nEND:VCARD\n".utf8))
+        }
+        card("FN;CHARSET=GB2312", [0xD5, 0xC5, 0xC8, 0xFD], "zhangsan@example.com")  // 张三
+        card("FN;CHARSET=UTF-8", Array("李四".utf8), "lisi@example.com")
+        card("FN;CHARSET=\"GB2312\";ENCODING=8BIT", [0xCD, 0xF5, 0xCE, 0xE5], "wangwu@example.com")  // 王五
+        try data.write(to: folder.appendingPathComponent("book.vcf"))
+        let contacts = LinuxContacts.read(home: home, dataDir: root.appendingPathComponent("data"))
+        #expect(contacts.map(\.name) == ["张三", "李四", "王五"])
+        // Quoted-printable in a charset Foundation has no encoding for decodes the same way.
+        let quoted = "BEGIN:VCARD\nVERSION:2.1\n"
+            + "FN;ENCODING=QUOTED-PRINTABLE;CHARSET=GB2312:=D5=C5=C8=FD\n"
+            + "EMAIL:zhangsan@example.com\nEND:VCARD\n"
+        #expect(LinuxContacts.parse(quoted).map(\.name) == ["张三"])
+    }
+
+    @Test func evolutionAndGnomeContactsAreWalkedRecursively() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("home")
+        let card = { (name: String, email: String) in
+            "BEGIN:VCARD\nVERSION:3.0\nFN:\(name)\nEMAIL:\(email)\nEND:VCARD\n"
+        }
+        // A folder per address book, nested: only a recursive walk finds these.
+        let evolution = home.appendingPathComponent(".local/share/evolution/addressbook/book1/sub")
+        let gnome = home.appendingPathComponent(".local/share/gnome-contacts/book2")
+        try FileManager.default.createDirectory(at: evolution, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: gnome, withIntermediateDirectories: true)
+        try card("Evo", "evo@example.com").write(to: evolution.appendingPathComponent("a.vcf"),
+                                                 atomically: true, encoding: .utf8)
+        try card("Gnome", "gnome@example.com").write(to: gnome.appendingPathComponent("b.vcf"),
+                                                     atomically: true, encoding: .utf8)
+        try card("NotACard", "no@example.com").write(to: gnome.appendingPathComponent("notes.txt"),
+                                                     atomically: true, encoding: .utf8)
+        // A symlinked folder is not entered: what it points at is not the address book's.
+        let outside = root.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try card("Outside", "outside@example.com").write(to: outside.appendingPathComponent("c.vcf"),
+                                                         atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: home.appendingPathComponent(".local/share/gnome-contacts/linked"),
+            withDestinationURL: outside)
+        let contacts = LinuxContacts.read(home: home, dataDir: root.appendingPathComponent("data"))
+        #expect(contacts.map(\.name) == ["Evo", "Gnome"])
+    }
+
+    @Test func duplicateCardsMergeThroughTheHandlesTheyGain() {
+        // Each card shares a handle only with the merged contact before it (the second brings the
+        // number the third shares, the third the address the fourth shares): the index must hold
+        // the handles a merge gains, not only the first card's.
+        let text = """
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:Zhang San
+            EMAIL:san@example.com
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:San Zhang
+            EMAIL:san@example.com
+            TEL:+1 555 0100
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:Z. San
+            TEL:+1-555-0100
+            EMAIL:zsan@example.com
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:San Z
+            EMAIL:zsan@example.com
+            END:VCARD
+            """
+        let contacts = LinuxContacts.parse(text)
+        #expect(contacts.count == 1)
+        #expect(contacts[0].handles.count == 3)
+        #expect(contacts[0].otherNames.contains("San Zhang"))
+        #expect(contacts[0].otherNames.contains("Z. San"))
+        #expect(contacts[0].otherNames.contains("San Z"))
+    }
+
     // MARK: Background agents
 
     @Test func agentWatchSurvivesAJSONRoundTrip() throws {
@@ -89,10 +181,10 @@ import Testing
     @Test func theMonitorKeepsItsWatchOnDisk() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = folder.appendingPathComponent("agent-watch.json")
-        let monitor = LinuxAgentMonitor(file: file, notify: { _, _ in })
+        let monitor = LinuxAgentMonitor(file: file, notify: { _ in })
         monitor.track(id: "abc123", prompt: "do it")
         // A monitor made anew over the same file (a restart) watches the task again.
-        let reloaded = LinuxAgentMonitor(file: file, notify: { _, _ in })
+        let reloaded = LinuxAgentMonitor(file: file, notify: { _ in })
         #expect(reloaded.watchedTasks.map(\.id) == ["abc123"])
         #expect(reloaded.watchedTasks.first?.prompt == "do it")
         // The file is the user's own: 0600, as the shell's other stores are kept.

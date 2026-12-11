@@ -10,8 +10,9 @@ import Foundation
 
 public typealias AioimeCommitFn = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void
 public typealias AioimePreeditFn = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, Int32, Int32, Int32) -> Void
+/// The last two are `visible` and `horizontal` (nonzero: the rows side by side, `PanelModel.horizontal`).
 public typealias AioimeCandidatesFn = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafePointer<CChar>?>?,
-                                               UnsafeMutablePointer<UnsafePointer<CChar>?>?, Int32, Int32, Int32) -> Void
+                                               UnsafeMutablePointer<UnsafePointer<CChar>?>?, Int32, Int32, Int32, Int32) -> Void
 public typealias AioimeAuxiliaryFn = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, Int32) -> Void
 public typealias AioimeDeleteSurroundingFn = @convention(c) (UnsafeMutableRawPointer?, Int32, Int32) -> Void
 public typealias AioimeWakeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
@@ -78,7 +79,7 @@ final class CBridgeClient: IBusClient {
         }
     }
 
-    func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool) {
+    func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool, horizontal: Bool) {
         // The count the C side is handed is the rows it is handed, clamped to what its Int32 holds:
         // the array is cut to match, so it never reads past what was passed.
         let rows = Array(rows.prefix(Int(Int32.max)))
@@ -91,7 +92,7 @@ final class CBridgeClient: IBusClient {
             comments.withUnsafeMutableBufferPointer { commentBuffer in
                 callbacks.candidates(callbacks.userdata, textBuffer.baseAddress, commentBuffer.baseAddress,
                                      Int32(clamping: rows.count), Int32(clamping: highlighted ?? -1),
-                                     visible ? 1 : 0)
+                                     visible ? 1 : 0, horizontal ? 1 : 0)
             }
         }
     }

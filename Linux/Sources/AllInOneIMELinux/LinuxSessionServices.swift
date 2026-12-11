@@ -18,8 +18,10 @@ extension SessionServices {
     /// - level one: the field's engine, given by the caller — the shell's own is the `RimeEngine` (librime;
     ///   `SessionBridge`'s convenience init), the tests' a `StandInEngine` (in the test target — no production fallback ships):
     ///   hand one to `SessionBridge` instead and level one is the stand-in again, no other change.
-    ///   `engineIsValid` is the default's "still good" (nothing redeploys librime here, so its sessions live
-    ///   as long as their engines);
+    ///   While librime deploys level one is `.starting`, and `engineIsValid` is the Mac's generation
+    ///   check (`RimeEngine.isValid`): a redeploy drops the engine in the core, which clears the
+    ///   schema it had selected, so a selection that failed mid-deployment is asked for again on the
+    ///   session made after it instead of staying latched off for the field's life;
     /// - `@open`'s search: the desktop's apps (its `.desktop` entries, Chinese names and their pinyin
     ///   spellings included) and the home folder's files by name (`LinuxOpenSearch`), ranked by the
     ///   core's rules with what `@open` opened before (`LinuxOpenHistory`) — the counterpart of the
@@ -36,7 +38,7 @@ extension SessionServices {
     ///   (`LinuxTerminal`), the agent's arguments with the prompt last, in a window that stays open;
     /// - background agents (`@tasks`): `LinuxAgentMonitor`, the Mac monitor's semantics over the
     ///   core's `ClaudeAgents`/`AgentWatch`, its watch kept in a JSON file in the data directory and
-    ///   its news announced with `notify-send`;
+    ///   its news announced with a desktop notification;
     /// - the Claude session hand-off (`continueClaudeSession`): `ClaudeSessionLinux.handOff`, the
     ///   chosen session's manager ending our process first, the conversation resumed in a terminal;
     /// - contacts for `@imessage`: the vCard files the desktop keeps (`LinuxContacts`) — read only:
@@ -49,7 +51,14 @@ extension SessionServices {
     ///   the bridge's own tracking of the key (`LinuxVoiceKeyState.shared`, which the bridge keeps);
     /// - autocomplete's store: one for every field, as the core's note asks the shell to give, kept in
     ///   the shell's defaults file (`FileKeyValueStore`) so what it learns and counts outlives the
-    ///   engine's process, where the core's default is a memory of its own per services.
+    ///   engine's process, where the core's default is a memory of its own per services;
+    /// - what is learned on this device (`LearnedStore`): the one file-backed store every field shares
+    ///   (`LearnedStore.defaultURL`, reaching the same autocomplete store and `TemperatureSupport.shared`,
+    ///   as the Mac's `LearnedShared` does), where the core's default keeps it in a memory per services;
+    /// - the jargon list (`LinuxJargonCache`: `config.jargonURL`, re-read where its stamp has moved, as
+    ///   the Mac's `LiveJargon` reads it), the command usage and the recent `@question`s
+    ///   (`LinuxCommandUsageStore`, `LinuxQuestionHistoryStore`: files of the data directory's, in the
+    ///   core's own formats, shared by every field) — none of them a memory of each field's own.
     ///
     /// What is knowingly left at the defaults, and wants a desktop to do properly: file search beyond the two folders
     /// above, Messages sending (the address book is read, `LinuxContacts`; no Linux sender is wired,
@@ -78,7 +87,20 @@ extension SessionServices {
         services.voiceSupported = { LinuxSpeechRecognizer.isAvailable }
         services.isVoiceKeyHeld = { LinuxVoiceKeyState.shared.isHeld }
         services.autocomplete = sharedAutocompleteStore
-        services.levelOne = { .engine(engine) }
+        // What this device learned, in its file, reaching the same autocomplete store and the shared
+        // temperature store (the Mac's `LearnedShared`): a starting input one field teaches is the
+        // next field's, and a later launch's.
+        services.learned = sharedLearnedStore
+        services.jargon = { LinuxJargonCache.shared.entries(for: $0) }
+        services.loadCommandUsage = { LinuxCommandUsageStore.shared.load() }
+        services.saveCommandUsage = { LinuxCommandUsageStore.shared.save($0) }
+        services.loadQuestionHistory = { LinuxQuestionHistoryStore.shared.load() }
+        services.recordQuestion = { LinuxQuestionHistoryStore.shared.record($0) }
+        services.levelOne = {
+            if let rime = engine as? RimeEngine, !rime.isReadyForSession { return .starting }
+            return .engine(engine)
+        }
+        services.engineIsValid = { ($0 as? RimeEngine)?.isValid ?? true }
         services.loadOpenHistory = { LinuxOpenHistory.shared.load() }
         services.recordOpen = { LinuxOpenHistory.shared.record($0) }
         services.instantResults = { query, history in
@@ -217,6 +239,13 @@ enum LinuxIssueDiagnostics {
 /// went; this one is shared by every field's services and kept in the shell's defaults file.
 private let sharedAutocompleteStore = AutocompleteStore(defaults: FileKeyValueStore())
 
+/// What is learned on this device, one store for every field (`SessionServices.linux`), kept in
+/// `LearnedStore.defaultURL` and reaching the shared autocomplete store and `TemperatureSupport.shared`
+/// — the Mac's `LearnedShared.store`, with the shell's own autocomplete store in place of its defaults'.
+private let sharedLearnedStore = LearnedStore(file: LearnedStore.defaultURL,
+                                              autocomplete: sharedAutocompleteStore,
+                                              temperature: .shared)
+
 /// The English words' writer and the letters-typed-once / words-held state, shared by every field
 /// of this process as the Mac shares its own: a word learned in one field is offered in the next,
 /// and a candidate removed in one stays out in all of them until the file lists it.
@@ -228,45 +257,56 @@ private enum LinuxEnglishWords {
 
 /// The config file, cached for the key's thread: `loadSettings` is asked on panel updates and
 /// type-outs, and reading and parsing the file each time is disk work on the engine's thread
-/// (review blocking 19). The cache re-reads only where the file's stamp (modification time and
-/// size) has moved, and not more often than `recheckInterval` — a settings change lands within
-/// that of the next ask. A file that stops parsing keeps the last good settings (the defaults
-/// only where none was ever read) and logs it once per stamp: a corrupt config must not silently
-/// become the defaults mid-typing, with the user's provider, commands and switches gone.
+/// (review blocking 19). The cache re-reads only where the file's stamp has moved
+/// (`LinuxFileStamp`: inode, size, nanosecond mtime and ctime — a same-size rewrite, one within
+/// the same second, or one with its date put back is still seen), and not more often than
+/// `recheckInterval` by the monotonic clock (a wall clock set back must not stretch the interval,
+/// nor one set forward end it early) — a settings change lands within that of the next ask. A file
+/// that stops parsing keeps the last good settings (the defaults only where none was ever read) and
+/// logs it once per stamp: a corrupt config must not silently become the defaults mid-typing, with
+/// the user's provider, commands and switches gone. Loads racing each other are generationed: only
+/// the latest claim may store its result, so a slow read of an older file never puts the cache (or
+/// its caller, where a newer result is already in) back to what it read.
 public final class LinuxConfigCache: @unchecked Sendable {
     public static let shared = LinuxConfigCache()
 
     static let recheckInterval: TimeInterval = 0.25
 
     private let fixedURL: URL?
-    private var cachedURL: URL?
+    private let loadFile: @Sendable (URL) throws -> Config
     private let lock = NSLock()
+    private var cachedURL: URL?
     private var cached: Config?
-    private var stamp: Stamp?
-    private var checkedAt: Date?
-    private var loggedStamp: Stamp?
+    private var stamp: LinuxFileStamp?
+    /// When the last recheck was claimed, on the monotonic clock (`load`'s `uptime`).
+    private var checkedAt: TimeInterval?
+    private var loggedStamp: LinuxFileStamp?
+    /// The latest recheck claimed; a load stores only while its claim is still this one.
+    private var generation = 0
 
-    private struct Stamp: Equatable {
-        var modified: Date?
-        var size: Int
-    }
-
-    /// `url` nil: the config file as `Config.defaultURL` names it at each recheck.
-    public init(url: URL? = nil) {
+    /// `url` nil: the config file as `Config.defaultURL` names it at each recheck. `loadFile` is
+    /// the bounded read; a test hands its own to hold a load open while another lands.
+    public init(url: URL? = nil,
+                loadFile: (@Sendable (URL) throws -> Config)? = nil) {
         fixedURL = url
+        self.loadFile = loadFile ?? { try LinuxConfigCache.loadBounded($0) }
     }
 
-    public func load(now: Date = Date()) -> Config {
+    /// The settings now; `uptime` is the monotonic clock the recheck interval is measured by
+    /// (seconds from any fixed point, never backwards), a test's own where it moves time by hand.
+    public func load(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Config {
         // The stamp and the file are read outside the lock (disk work must not
         // hold every other field's ask behind it); the lock is taken to claim
         // the recheck and to swap the result in. A caller that arrives during
-        // the read answers from the cache as it stands.
+        // the read answers from the cache as it stands, where there is one.
         lock.lock()
-        if let cached, let checkedAt, now.timeIntervalSince(checkedAt) < Self.recheckInterval {
+        if let cached, let checkedAt, uptime - checkedAt < Self.recheckInterval {
             lock.unlock()
             return cached
         }
-        checkedAt = now
+        checkedAt = uptime
+        generation += 1
+        let claim = generation
         let url = fixedURL ?? Config.defaultURL
         if url != cachedURL {
             cachedURL = url
@@ -277,29 +317,31 @@ public final class LinuxConfigCache: @unchecked Sendable {
         let knownStamp = stamp
         let knownCached = cached
         lock.unlock()
-        let current = stampNow(url)
+        let current = LinuxFileStamp.of(url)
         if let knownCached, current == knownStamp { return knownCached }
         do {
-            let loaded = try Self.loadBounded(url)
+            let loaded = try loadFile(url)
             lock.lock()
-            if cachedURL == url {
-                cached = loaded
-                stamp = current
-                loggedStamp = nil
+            defer { lock.unlock() }
+            guard claim == generation, cachedURL == url else {
+                // A newer claim has landed (or is landing): its result stands, not this older read.
+                return cached ?? loaded
             }
-            lock.unlock()
+            cached = loaded
+            stamp = current
+            loggedStamp = nil
             return loaded
         } catch {
             lock.lock()
-            if cachedURL == url, loggedStamp != current {
+            defer { lock.unlock() }
+            guard claim == generation, cachedURL == url else { return cached ?? knownCached ?? .default }
+            if loggedStamp != current {
                 loggedStamp = current
                 FileHandle.standardError.write(Data(
                     "allinoneime-linux: the config file couldn't be read (\(error.localizedDescription)); keeping the last good settings\n".utf8))
             }
-            let fallback = cachedURL == url ? cached : nil
-            lock.unlock()
             // The stamp is not taken as read: a repaired file is picked up at the next recheck.
-            return fallback ?? knownCached ?? .default
+            return cached ?? knownCached ?? .default
         }
     }
 
@@ -325,9 +367,4 @@ public final class LinuxConfigCache: @unchecked Sendable {
         }
     }
 
-    private func stampNow(_ url: URL) -> Stamp {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        return Stamp(modified: attributes?[.modificationDate] as? Date,
-                     size: (attributes?[.size] as? NSNumber)?.intValue ?? -1)
-    }
 }

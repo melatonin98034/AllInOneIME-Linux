@@ -6,10 +6,10 @@ import Foundation
 /// watched, `AgentReplyCache` for the transcripts' ends) and Linux's own where the platforms differ:
 /// the watch is kept in a JSON file in the data directory (0600, not UserDefaults), the polling is a
 /// dispatch timer on a background queue (no main actor here), a finished or waiting task is announced
-/// with `notify-send` (`LinuxDesktopNotification`: no notification centre to click back through, so
-/// opening a task is `@tasks`' own doing, through the session's `.openAgent`), and a task's process
-/// counts as running while its `/proc` entry stands. The tasks being watched survive a restart of
-/// the engine, as the Mac's do.
+/// with a desktop notification (`LinuxDesktopNotification`: no notification centre to click
+/// back through, so opening a task is `@tasks`' own doing, through the session's
+/// `.openAgent`), and a task's process counts as running while its `/proc` entry stands. The
+/// tasks being watched survive a restart of the engine, as the Mac's do.
 public final class LinuxAgentMonitor: @unchecked Sendable {
     public static let shared = LinuxAgentMonitor()
 
@@ -19,7 +19,7 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
     public static let listed = 9
 
     private let file: URL
-    private let notify: @Sendable (String, String) -> Void
+    private let notify: @Sendable (LinuxDesktopNotification.Content) -> Void
     private let queue = DispatchQueue(label: "AllInOneIME.agents", qos: .utility)
     private let lock = NSLock()
     private var watch: AgentWatch
@@ -42,8 +42,8 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
     private var saveBlocked = false
 
     public init(file: URL = CorePaths.dataDir.appendingPathComponent("agent-watch.json"),
-                notify: @escaping @Sendable (String, String) -> Void = {
-                    LinuxDesktopNotification.send(title: $0, body: $1)
+                notify: @escaping @Sendable (LinuxDesktopNotification.Content) -> Void = {
+                    LinuxDesktopNotification.send($0)
                 },
                 moveAside: (@Sendable (URL) -> URL?)? = nil) {
         self.file = file
@@ -280,23 +280,44 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
                 seen = Self.newest(sessions)  // what `@tasks` shows at once next
                 return watch.update(with: sessions)
             }
-            for event in events { announce(event) }
+            for event in events { await announce(event) }
             save()
         }
     }
 
     /// A task done, or waiting for the user: a desktop notification, as the Mac's monitor posts its
-    /// own — a bubble only (no click comes back on Linux), so the body says where to go on.
-    private func announce(_ event: AgentWatch.Event) {
-        // Generic words only: the prompt, the session's name and its reply would travel in
-        // notify-send's argv, readable in `/proc` by every local user. `@tasks` shows the rest.
+    /// own — a bubble only (no click comes back on Linux), so where the Mac's body says to click,
+    /// this one says where to go on (`@tasks`). A done task's last reply is read off this task's
+    /// threads, as the Mac reads it detached, before the bubble is sent.
+    private func announce(_ event: AgentWatch.Event) async {
+        var reply: String?
+        if case let .done(_, session) = event {
+            reply = await Task.detached {
+                ClaudeAgents.lastReply(sessionId: session.sessionId, cwd: session.cwd)
+            }.value
+        }
+        notify(Self.notification(for: event, reply: reply))
+    }
+
+    /// What the bubble says: the Mac's information and no more — the session's name (the prompt
+    /// it was started with, where Claude Code hasn't named it) in the title, cut to the Mac's
+    /// 120, and a done task's last reply cut to its 240 — carried over D-Bus, where none of it
+    /// enters a process's argv. The fallback words are the generic ones this monitor sent
+    /// before the D-Bus send existed, for the tool whose argv every local user can read.
+    static func notification(for event: AgentWatch.Event, reply: String?) -> LinuxDesktopNotification.Content {
         switch event {
-        case .done:
-            notify(tr("Claude 完成了", "Claude is done"),
-                   tr("在 @tasks 里查看", "See it under @tasks"))
-        case .needsYou:
-            notify(tr("Claude 在等你", "Claude needs you"),
-                   tr("在 @tasks 里打开它，在终端里继续", "Open it under @tasks to go on in a terminal"))
+        case let .done(task, session):
+            let title = tr("Claude 完成了：", "Claude is done: ") + (session.name ?? task.prompt)
+            return .init(title: String(title.prefix(120)),
+                         body: reply.map { String($0.prefix(240)) }
+                             ?? tr("在 @tasks 里查看", "See it under @tasks"),
+                         fallbackTitle: tr("Claude 完成了", "Claude is done"),
+                         fallbackBody: tr("在 @tasks 里查看", "See it under @tasks"))
+        case let .needsYou(task, session):
+            let title = tr("Claude 在等你：", "Claude needs you: ") + (session.name ?? task.prompt)
+            let body = tr("在 @tasks 里打开它，在终端里继续", "Open it under @tasks to go on in a terminal")
+            return .init(title: String(title.prefix(120)), body: body,
+                         fallbackTitle: tr("Claude 在等你", "Claude needs you"), fallbackBody: body)
         }
     }
 

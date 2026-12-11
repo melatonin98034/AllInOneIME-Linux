@@ -11,7 +11,7 @@ public final class RecordingIBusClient: IBusClient, @unchecked Sendable {
     public private(set) var commits: [String] = []
     public private(set) var deletes: [(offset: Int, count: Int)] = []
     public private(set) var preedit: (text: String, cursor: Int, visible: Bool)?
-    public private(set) var candidates: (rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool)?
+    public private(set) var candidates: (rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool, horizontal: Bool)?
     public private(set) var auxiliary: (text: String, visible: Bool)?
     public private(set) var ghost: (text: String, visible: Bool)?
 
@@ -53,8 +53,8 @@ public final class RecordingIBusClient: IBusClient, @unchecked Sendable {
     }
 
     public func updatePreedit(_ text: String, cursor: Int, visible: Bool) { preedit = (text, cursor, visible) }
-    public func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool) {
-        candidates = (rows, highlighted, visible)
+    public func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool, horizontal: Bool) {
+        candidates = (rows, highlighted, visible, horizontal)
     }
     public func updateAuxiliary(_ text: String, visible: Bool) { auxiliary = (text, visible) }
     public func updateGhost(_ text: String, visible: Bool) { ghost = (text, visible) }

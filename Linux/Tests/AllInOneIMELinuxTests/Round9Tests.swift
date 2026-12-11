@@ -170,12 +170,15 @@ import Testing
                                               hasTime: false, date: nil, writtenAsRepeating: false))
         #expect(store.dueUnfired().map(\.id) == [due.id])
 
-        let notified = Locked(initialState: [String]())
+        let notified = Locked(initialState: [LinuxDesktopNotification.Content]())
         let scheduler = LinuxReminderScheduler(store: store, systemdDir: folder.appendingPathComponent("systemd"),
                                                systemdAvailable: { false }, toolPath: "/bin/true",
-                                               notify: { _, body in notified.withLock { $0.append(body) } })
+                                               notify: { content in notified.withLock { $0.append(content) } })
         #expect(scheduler.fireDue().map(\.id) == [due.id])
-        #expect(notified.withLock { $0 } == [tr("提醒时间到了", "Reminder due")])  // generic: no title in argv
+        // The reminder's own words over D-Bus; the generic words for the argv fallback.
+        #expect(notified.withLock { $0 } == [.init(title: "喝水", body: tr("提醒时间到了", "Reminder due"),
+                                                   fallbackTitle: "AllInOneIME",
+                                                   fallbackBody: tr("提醒时间到了", "Reminder due"))])
         #expect(store.reminder(id: due.id)?.fired != nil)
         // Never twice, and the others stand unfired.
         #expect(scheduler.fireDue().isEmpty)
@@ -192,7 +195,7 @@ import Testing
         let systemdDir = folder.appendingPathComponent("systemd/user", isDirectory: true)
         let scheduler = LinuxReminderScheduler(store: store, systemdDir: systemdDir,
                                                systemdAvailable: { true }, toolPath: "/usr/libexec/allinoneime-config",
-                                               notify: { _, _ in })
+                                               notify: { _ in })
         scheduler.arm(stored)
         // Arming writes off the caller's thread: wait for the units to land.
         for _ in 0..<40 where !FileManager.default.fileExists(
@@ -208,7 +211,7 @@ import Testing
         // Where none runs, arming writes nothing (the watcher reads the store itself).
         let otherDir = folder.appendingPathComponent("none", isDirectory: true)
         LinuxReminderScheduler(store: store, systemdDir: otherDir, systemdAvailable: { false },
-                               toolPath: "/usr/libexec/allinoneime-config", notify: { _, _ in }).arm(stored)
+                               toolPath: "/usr/libexec/allinoneime-config", notify: { _ in }).arm(stored)
         Thread.sleep(forTimeInterval: 0.3)
         #expect(!FileManager.default.fileExists(atPath: otherDir.path))
     }

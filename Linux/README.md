@@ -63,7 +63,7 @@ Two shape differences from the Mac, both the framework's, not the product's:
 export PATH=<swift-6.4-toolchain>/usr/bin:$PATH
 export PKG_CONFIG_PATH=<librime-build>/rime-pc   # where rime.pc lives, if not installed system-wide
 swift build          # the Swift shell
-swift test           # the headless suite (188 tests at the review-fix pass)
+swift test           # the headless suite (227 tests at round 14)
 make -C IBus         # the engine binary: IBus/build/allinoneime-ibus (+ its component XML and the core's
                      # resource bundle beside it)
 sudo make -C IBus install   # /usr/libexec/allinoneime-ibus, /usr/share/ibus/component/allinoneime.xml,
@@ -72,7 +72,8 @@ Linux/packaging/build-deb.sh         # the .deb (asserts its own contents before
 Linux/packaging/build-voice-deb.sh   # the separate voice-assets .deb (model hash-pinned)
 ```
 
-Needs `libibus-1.0-dev` (pkg-config `ibus-1.0`) and `libsecret-1-dev` for the C half — the
+Needs `libibus-1.0-dev` (pkg-config `ibus-1.0`), `libsecret-1-dev` and `libglib2.0-dev`
+(pkg-config `gio-2.0`, for the D-Bus notification glue) for the C half — the
 Makefile fails naming whatever pkg-config cannot find — and librime 1.16.1 built from the official
 source release (with its lua, octagram and predict plugins) for level one. `make -C IBus install`
 also puts the data in `/usr/share/allinoneime/rime`: rime-ice's release plus Quick's staged files
@@ -88,7 +89,7 @@ exits when its parent shell exits, so it must run `--daemonize`.
 
 ## What is partial, in one place
 
-`PARITY.md`'s ledger is the record (148 items: ✓ 68 · ◐ 74 · eco 5 · ✗ 1 at the review-fix pass).
+`PARITY.md`'s ledger is the record (148 items: ✓ 80 · ◐ 62 · eco 5 · ✗ 1 at round 14).
 The differences a user is most likely to feel:
 
 1. **Selection reading needs a told content type.** A field whose client never set one is unknown

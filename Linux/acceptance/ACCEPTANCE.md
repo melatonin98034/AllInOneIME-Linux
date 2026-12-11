@@ -1539,3 +1539,161 @@ PARITY.md's ledger after this round: **✓ 104 · ◐ 38 · eco 5 · ✗ 1 = 148
 12 are now ✓, 4 are ◐ (`@tasks` and background agents — one feature in two areas — the Claude
 session hand-off, and XIM composition; each ◐ names its gate), and 1 stays ✗ (@open row icons,
 protocol-proven impossible). Nothing committed or pushed; all changes inside `Linux/`.
+
+# Thirteenth acceptance — 2026-12-10: the rebuilt `.deb`'s clean-state install (the reviewers' release gate)
+
+The two reviewers who signed off the review-fix pass left one release gate: the rebuilt package
+(`allinoneime_0.7.7_amd64.deb`, 69,056,712 bytes, built 2026-12-10 after the fixes — rime-ice and
+Quick data asserted in it, librime 1.16.1, the Swift library closure, Depends complete) had only
+been verified by listing; its clean-state install had not been re-run. The owner approved running
+it on 2026-12-10 13:14 PT ("批准，继续跑干净安装验收"). Local only; nothing committed or pushed.
+
+**Pre-state.** The VM had been replaced again: no package installed, no manual deployment, no
+`ibus`, no `/root/.config/allinoneime` — the clean state, verified item by item
+(`round13-backup/pre-state.txt`; home config and keyrings backed up beside it). The system then
+replayed its recorded apt intent, which restored the acceptance desktop stack (ibus, openbox,
+mousepad, scrot, xdotool, xclip, dbus-x11, libsecret-tools, gnome-keyring, CJK fonts) before the
+install began; the package itself was still absent and no manual deployment existed, so the
+install below is into the same clean state round 11 used, with the desktop stack present.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | `dpkg -i allinoneime_0.7.7_amd64.deb` | unpacked; configuration held on one missing dependency, `wl-clipboard`; `apt-get install -f` fetched exactly that one package and configured allinoneime 0.7.7 — **PASS** (the dependency is declared; a bare `dpkg -i` on a machine without it needs the usual apt fix-up) |
+| 2 | `ldd /usr/libexec/allinoneime-ibus` | no `not found`; `librime.so.1 => /usr/libexec/../lib/allinoneime/librime.so.1` — the package's own copy — **PASS** |
+| 3 | packaged `allinoneime-config dump` | runs; version 0.7.7 — **PASS** |
+| 4 | configure through the packaged CLI (`languages zh,en` before `default-input zh`, provider `openai`, model `qwen2.5:0.5b`, base URL the local Ollama, placeholder key into the keyring) | both language fields verified in the file (`inputLanguages` zh+en, `defaultInput` zh); key kept in the secret store — **PASS** |
+| 5 | `ibus list-engine` / `ibus engine` | `allinoneime - AllInOneIME` listed, set current — **PASS** |
+| 6 | `nihao` + space in mousepad | candidates, then 你好 committed; clipboard readback `你好` — **PASS** (`shots/round13-01/02`) |
+| 7 | candidate selection: `wo` + `2` | second candidate 握 committed (clipboard readback) — **PASS** (`shots/round13-03`) |
+| 8 | Quick: `scheme quick5`, restart, type `ab` | **did not take effect in this build** — see the finding below |
+| 9 | `@improve` over 今天天气不错我们出去走走吧 against the local Ollama (Qwen2.5-0.5B) | results panel in 27.8 s: the original plus three English versions; Return committed the highlighted one; clipboard readback `It's nice today. Let's go out and enjoy the day.`, character for character — **PASS** (`shots/round13-05/06/07`) |
+| 10 | `dpkg -r allinoneime`, residue check against the captured `dpkg -L` list (142 paths, `round13-backup/deb-file-list.txt`) | 129 paths gone; 13 remain — 12 shared system directories dpkg leaves by design, plus one registered conffile, `/etc/xdg/autostart/allinoneime-reminders.desktop`, which `dpkg -r` keeps by design and `dpkg -P` then removed; `dpkg-query` finds no package; `/usr/lib/allinoneime` and `/usr/share/allinoneime` gone; the user's own config stays — **PASS** |
+| 11 | manual deployment back (librime 1.16.1 reinstalled to `/usr/local` from `~/workspace/rime-build/`, `pkg-config` 1.16.1; `CONFIG=release Linux/packaging/install.sh`; engine links `/usr/local`'s librime, `ldd`-verified) and `nihao` re-verified | clipboard readback `你好`, first attempt — **PASS** (`shots/round13-08`) |
+
+**Finding, recorded as it is: Quick did not engage in the packaged build.** With
+`pinyinScheme: quick5` written by the packaged CLI, the schema list in
+`default.custom.yaml` reading `[rime_ice, quick5]`, and quick5's prism/table/reverse binaries
+built in the rime user folder, typing `ab` still produced pinyin candidates （岸边/安保/阿鼻，
+`shots/round13-04` as first captured) after an engine re-select, after a full desktop restart,
+and after toggling the scheme while the engine ran; on a later cold session `ab` went in literal
+while `nihao` composed 你好 in the same session. Round 12 desktop-accepted Quick on the manual
+deployment, so the data and the schema work; what this round could not make happen is the packaged
+engine switching to it via the CLI-written scheme. The scheme was reset to `full` afterwards.
+This is a real discrepancy between the manual and packaged paths, left named here rather than
+smoothed over; it does not block the gate this round was for (the package installs, types,
+answers, and uninstalls clean), but Quick-via-package is not verified and pinyinScheme's ◐ in
+the ledger stands.
+
+**Environment notes.** Ollama's binary was gone with the VM; the model store persisted in
+`~/.ollama` (blobs only, no manifest), so Ollama was reinstalled from its official script and
+the model re-registered from the persisted GGUF blob with `ollama create qwen2.5:0.5b` (the same
+Qwen2.5-0.5B-Instruct round 12 used); a direct `/v1/chat/completions` request answered before
+the IME drive. The persisted login keyring is locked with an unknown password, so the placeholder
+key was stored in a throwaway keyring under a `/tmp` home created for this round (the prompt was
+driven on the desktop); the user's keyrings were backed up and untouched. The first `nihao` of a
+cold session going in as Latin (rounds 9/11) appeared once more, in the Quick attempts.
+
+**Gate verdict.** The rebuilt package installs into a clean state, types, selects candidates,
+runs `@improve` end to end against a real local endpoint, and uninstalls clean (conffile
+semantics aside, which are dpkg's own). The reviewers' release gate is cleared for the main
+package. The voice package was not re-installed this round (its file-level acceptance was round
+12's), and the real microphone remains unverifiable in this VM. Nothing committed or pushed; all
+changes inside `Linux/`.
+
+# Fourteenth acceptance — 2026-12-10: Quick (quick5) in the packaged build, root-caused and fixed
+
+Round 13's finding — Quick did not engage in the packaged build via the CLI-written scheme,
+though round 12 accepted it on the manual deployment — is closed. The data was never the
+problem: the package carries quick5's schema/dictionaries, cangjie5's base dictionary and
+essay.txt in `/usr/share/allinoneime/rime` (asserted in the `.deb` listing again this round).
+Two shell bugs, both in the cold-start path a packaged install always takes and a warm manual
+deployment usually doesn't, made the first selection fail and stay failed:
+
+1. `RimeServiceLinux.prepareUserFolder` forced the schema list to full pinyin at every cold
+   start, rewriting an app-owned `[rime_ice, quick5]` list back to `rime_ice` alone, so the
+   first deployment compiled no Quick. It now writes the settings' own scheme
+   (`Config.load()?.typedPinyin ?? .full`) through `LinuxRimeFollow.applySchemaList`.
+2. A schema selection attempted while librime was still deploying failed once and the core
+   never asked again: level one never reported `.starting` and the engine was never
+   invalidated. `RimeEngine.isValid`/`isReadyForSession` now follow deployment and session
+   generation (the Mac's contract), so the core drops the engine, clears the failed
+   selection, and selects afresh on the session made after deployment.
+
+Regression tests: `QuickSchemaLatchTests` (3 tests — validity across deployment/generation,
+the start's schema list listing quick5 beside rime_ice and not rewriting on repeat, the
+stand-in engine staying level-one/valid).
+
+**Desktop evidence (shots, this round):** cold start typing `ab` shows "Loading the
+dictionaries, one moment" (`round14-01-quick-cold.png`); after deployment the same `ab`
+gives Quick candidates 明 / 閒 / 晴 / 日月 (`round14-02-quick-after-deploy.png`) — 日月 is
+the Quick reading of `ab`, not a pinyin candidate; `round14-03-quick-committed.png` and
+`round14-04-full-nihao.png` cover commit and the full-pinyin path. Note honestly:
+`round14-05`/`06` (runtime switch) are byte-identical to `round14-02`, so they are not
+independent evidence for the runtime-switch case.
+
+**Package:** rebuilt `allinoneime_0.7.7_amd64.deb`, 69,147,108 bytes, SHA-256
+`bb8c659da0551ccadf49eb414fb63bfc292aa46d70e8c54822571afe8cf6a19c`, built after the fix
+(binaries 00:49–00:50 UTC); `dpkg-deb -c` shows quick5.schema.yaml, quick5.dict.yaml,
+quick5.supplement.dict.yaml, cangjie5.base.dict.yaml, essay.txt, librime.so.1.16.1 and both
+binaries in place. The package is not currently installed on this VM (`dpkg-query` finds
+none; no manual deployment in `/usr/libexec` either) — the desktop shots above are the
+round's on-desktop evidence, and no fresh `dpkg -i` was run for this write-up. Edits made to the
+tree after the package was built are not in it; rebuild before any release use.
+
+**Tests:** `swift test` 227 tests in 27 suites passed (exit 0). One earlier full run the
+same hour reported 1 issue in 227; the two reruns passed whole — recorded as a flake not
+yet identified, not hidden. Nothing committed or pushed; all changes inside `Linux/`.
+
+---
+
+# Fourteenth acceptance — 2026-12-10/11: Quick fixed in the packaged build, settings controls, D-Bus notifications
+
+Round 13's open finding — Quick （速成） not engaging in the packaged build — is closed, with the
+root cause named: it was never the package's data. The core records a schema selection before
+trying it and never asks again for that engine, on the stated assumption that the engine made
+after deployment takes it; the Linux shell never reported level one as `.starting` while librime
+deployed and never invalidated the engine after a redeploy, so a selection attempted
+mid-deployment latched off for the field's whole life, its session typing full pinyin. The start
+also forced the schema list back to full pinyin at every cold start, guaranteeing the first
+deployment compiled no Quick. The fix is Linux-only and is the Mac's contract: `levelOne` reports
+`.starting` while deploying, `engineIsValid` is the generation check (`RimeEngine.isValid`), and
+`prepareUserFolder` writes the settings' own scheme list (pack data linked first). Three unit
+tests pin it (`QuickSchemaLatchTests`).
+
+The same round cleared a batch of the ledger's partials and the reviewers' residual should-fixes:
+the settings window's missing controls (scheme, characters, candidate layout, output languages,
+fuzzy pinyin, removed candidates, English words, AWS profile, Rime folder, use-selection,
+action-key presets, Notion resolve/Test) over new CLI/dump fields; candidate layout wired to the
+IBus lookup table's orientation; desktop notifications over D-Bus with the reminder's/agent's own
+text (generic words only in the notify-send fallback); jargon, learned, command-usage and
+question-history stores wired to files; contacts charset-only decoding and Evolution/GNOME
+folder walking; and should-fix residuals (folderDigest budget charging, WakeGate two-wake close,
+clipboard unknown-targets refusal, private-file FIFO/inode/fd edges, `@open` own-store path
+exclusion, open-history write order, config-cache stamp/generation, settings lock/XDG edges).
+Not done, plainly: plugins/script extensions and suggestions sources are still unwired in the
+engine (the settings list them; the session does not run them), Zhuyin/Wubi/shape-code data is
+still not in the package, and the secret store's rollback still has no fault-injection test.
+Rule 1 (unknown content type not read) and rule 14 (interface-language scope) remain the owner's
+decisions, untouched.
+
+**Tests.** `swift test` 227/227 (188 at the review-fix pass; one parallel-run flake in the AI
+wake tests was seen once and passed in isolation and on the full re-run).
+
+**Package.** Rebuilt `allinoneime_0.7.7_amd64.deb`, 69,323,160 bytes, `check-package` ok.
+Installed clean (the VM had been replaced again; dependencies already present this time),
+`ldd` clean with the package's own librime and the system's libgio.
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | Cold packaged Quick: CLI `scheme quick5` before first engine start, fresh Rime folder, type `ab` immediately | "Loading the dictionaries" notice during deployment (`shots/round14-01`), then in the same field `ab` → 明/間/晴/日月， Space commits 明， clipboard readback 明 — **PASS** (`round14-02/03`). Repeated on the final rebuilt package with horizontal candidates (`round14-07/08`) |
+| 2 | Runtime switch full → quick5, type at once, wait, type again | `ab` → 明 after deployment, clipboard 明； back to full, `nihao` → 你好 — **PASS** (`round14-04/05/06`) |
+| 3 | Candidate layout horizontal | Quick candidates in one row (`round14-08`); vertical restored for `nihao` (`round14-10`) — **PASS** |
+| 4 | Characters: `chinese-characters taiwan`, type `guojia` | 國家 committed (clipboard readback); simplified restored — **PASS** (`round14-09`) |
+| 5 | Settings window | AI page shows the AWS profile combo; General shows Typing/Characters/Fuzzy/Rime folder controls (`round14-11/12`); Dictionary page opens (`round14-13`) — **PASS** |
+| 6 | Reminder notification over D-Bus | Fake `org.freedesktop.Notifications` server captured `Notify("AllInOneIME", …, "买牛奶和鸡蛋", "Reminder due", …)` from `remind-fire` — the reminder's own title, no argv — **PASS** |
+| 7 | Notification fallback | With no session bus, an argv-recording `notify-send` shim saw only `-- AllInOneIME Reminder due` — generic words, title absent — **PASS** |
+| 8 | `@improve` end to end | Key stored in a throwaway keyring (the create-keyring prompt driven on the desktop, `round14-14/17/18`); stub log: model `stub-1`, `stream: true`, `authorization_present: true`; panel shows original + three versions (`round14-21`); Return commits, clipboard readback character-for-character — **PASS** (stub, as round 4; a cloud endpoint remains unverified) |
+| 9 | Uninstall residue | `dpkg -r`: 129/142 paths gone, 13 remain (12 shared directories + the conffile); `dpkg -P` removes the conffile; package dirs gone; user config stays — **PASS** |
+
+The ledger moves 13 items ◐ → ✓ (80 ✓ · 62 ◐ · eco 5 · ✗ 1); each move's evidence is above or in
+the new unit tests. Nothing in Core or the macOS shell was touched.

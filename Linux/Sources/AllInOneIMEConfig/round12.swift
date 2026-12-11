@@ -295,7 +295,7 @@ func schemeCommand(_ value: String?) {
     guard let scheme = PinyinScheme(rawValue: value) else {
         fail("usage: scheme <\(PinyinScheme.allCases.map(\.rawValue).joined(separator: " | "))> (full pinyin is rime_ice)")
     }
-    change { $0.pinyinScheme = scheme.setting }
+    change { SettingsSupport.applyPinyinScheme(scheme, to: &$0) }
     print("pinyin scheme: \(scheme.rawValue)")
 }
 

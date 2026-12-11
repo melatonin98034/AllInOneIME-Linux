@@ -19,8 +19,10 @@ extern "C" {
 typedef void (*AioimeCommitFn)(void *userdata, const char *text);
 /* `ghost` nonzero: autocomplete's suggestion, drawn grey after the caret instead of underlined. */
 typedef void (*AioimePreeditFn)(void *userdata, const char *text, int32_t cursor, int32_t visible, int32_t ghost);
+/* `horizontal` nonzero: the rows side by side (the panel's decision, `PanelModel.horizontal` in the
+ * core: the engine's candidates in a row where the settings say so, every other list in a column). */
 typedef void (*AioimeCandidatesFn)(void *userdata, const char *const *texts, const char *const *comments,
-                                   int32_t count, int32_t highlighted, int32_t visible);
+                                   int32_t count, int32_t highlighted, int32_t visible, int32_t horizontal);
 typedef void (*AioimeAuxiliaryFn)(void *userdata, const char *text, int32_t visible);
 typedef void (*AioimeDeleteSurroundingFn)(void *userdata, int32_t offset, int32_t count);
 typedef void (*AioimeWakeFn)(void *userdata);

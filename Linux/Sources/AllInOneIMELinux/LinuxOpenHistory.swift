@@ -31,13 +31,16 @@ public final class LinuxOpenHistory: @unchecked Sendable {
     }
 
     /// `path` was opened through `@open` just now: it stands first for the next searches.
+    /// The write stays under the lock: released first, two records could land on
+    /// disk out of order and the older snapshot would win the file while memory
+    /// held the newer one.
     public func record(_ path: String) {
         lock.lock()
+        defer { lock.unlock() }
         var current = history ?? loadLocked()
-        guard !saveBlocked else { lock.unlock(); return }
+        guard !saveBlocked else { return }
         current.record(path)
         history = current
-        lock.unlock()
         if let data = try? JSONEncoder().encode(current) {
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                      withIntermediateDirectories: true)

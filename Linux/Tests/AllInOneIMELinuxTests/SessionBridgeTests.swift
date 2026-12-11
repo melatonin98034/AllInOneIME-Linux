@@ -10,7 +10,7 @@ import Testing
 @Suite struct SessionBridgeTests {
     /// A bridge on a field that starts in Chinese, as a user who added Chinese has it: the core's own config, with
     /// Chinese first.
-    private func makeBridge() -> (bridge: SessionBridge, client: RecordingIBusClient) {
+    private func makeBridge(layout: CandidateArrangement = .horizontal) -> (bridge: SessionBridge, client: RecordingIBusClient) {
         let client = RecordingIBusClient()
         var services = SessionServices.linux(engine: StandInEngine())
         // A fixed config, and no shared removal state: the shell's services read the real config
@@ -21,6 +21,7 @@ import Testing
             var config = Config.fresh
             config.inputLanguages = [.chinese, .english]
             config.defaultInput = .chinese
+            config.candidateLayout = layout
             return config
         }
         services.unwrittenRemovals = { [] }
@@ -55,6 +56,19 @@ import Testing
         bridge.flushAfterKey()
         #expect(client.commits == ["你好"])
         #expect(client.preedit?.visible != true || client.preedit?.text.isEmpty == true)
+    }
+
+    @Test func theCandidateLayoutReachesTheClient() {
+        // The core decides (`PanelModel.horizontal` from `Config.candidateLayout`); the bridge
+        // hands it on rather than dropping it, so the lookup table can lay the rows out so.
+        let (row, rowClient) = makeBridge(layout: .horizontal)
+        row.focusIn()
+        type(row, "nihao")
+        #expect(rowClient.candidates?.horizontal == true)
+        let (column, columnClient) = makeBridge(layout: .vertical)
+        column.focusIn()
+        type(column, "nihao")
+        #expect(columnClient.candidates?.horizontal == false)
     }
 
     @Test func aKeyTheSessionDoesNotTakeIsLeftToTheApplication() {

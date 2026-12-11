@@ -254,49 +254,28 @@ public final class LinuxReminderStore: @unchecked Sendable {
     }
 }
 
-/// A desktop notification, the desktop's way: `notify-send` (libnotify), started through the core's
-/// process launcher and never waited for. When the tool isn't installed the notification is simply
-/// not shown — a silent degradation, by design: a reminder (or any caller) must never fail, or lose
-/// what it stored, because the desktop can't pop a bubble. Callers pass only generic words: the
-/// title and body travel in the tool's argv, readable in `/proc` by every local user, so a
-/// reminder's own text (or an agent prompt, or a reply) never goes in them.
-public enum LinuxDesktopNotification {
-    /// `text` with the markup a notification body would otherwise interpret (`<b>`, links)
-    /// escaped to plain words: a title is text, never markup of its own choosing.
-    static func escaped(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-    }
-
-    public static func send(title: String, body: String) {
-        guard let tool = CommandRunner.resolve("notify-send", path: LinuxShellEnvironment.path) else { return }
-        let launcher = Platform.current.processes
-        guard launcher.canLaunch else { return }
-        // `--` first: a title starting with `-` is a title, not an option of notify-send's.
-        let spec = LaunchSpec(executable: tool, arguments: ["--", escaped(title), escaped(body)],
-                              standardInput: .null, standardOutput: .null, standardError: .null)
-        _ = try? launcher.launch(spec)
-    }
-}
-
 /// Adding a reminder, as `SessionServices.addReminder` asks: stored first (that is what `@reminder`
 /// promised), then announced, then its alarm armed. The notification and the arming are best-effort
-/// and never turn a stored reminder into a failed one.
+/// and never turn a stored reminder into a failed one. The announcement stays generic either way
+/// it is sent (`LinuxDesktopNotification`): the user has just seen the reminder confirmed in the
+/// field, so the bubble only says it landed — the reminder's own words are for when it falls due
+/// (`LinuxReminderScheduler.fire`).
 public enum LinuxReminders {
     public static let sharedStore = LinuxReminderStore()
 
     public static func add(_ draft: ReminderDraft, to store: LinuxReminderStore = sharedStore,
-                           notify: @Sendable (String, String) -> Void = { LinuxDesktopNotification.send(title: $0, body: $1) },
+                           notify: @Sendable (LinuxDesktopNotification.Content) -> Void = {
+                               LinuxDesktopNotification.send($0)
+                           },
                            arm: @Sendable (LinuxReminderStore.Stored) -> Void = { LinuxReminderScheduler.arm($0) }) {
         guard let stored = store.addStored(draft) else {
             // Not kept: no "saved" notification and no alarm for a reminder that isn't there.
             FileHandle.standardError.write(Data(
                 "allinoneime-linux: a reminder couldn't be stored; not announced, not armed\n".utf8))
-            notify("AllInOneIME", tr("提醒没能保存", "The reminder couldn't be saved"))
+            notify(.init(title: "AllInOneIME", body: tr("提醒没能保存", "The reminder couldn't be saved")))
             return
         }
-        notify("AllInOneIME", tr("提醒已保存", "Reminder saved"))
+        notify(.init(title: "AllInOneIME", body: tr("提醒已保存", "Reminder saved")))
         arm(stored)
     }
 }

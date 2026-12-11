@@ -55,9 +55,15 @@ struct PackagingTests {
     @Test func debDependsAndRpathAreHonest() throws {
         let build = try read("packaging/build-deb.sh")
         for dep in ["ibus-gtk3", "libx11-6", "alsa-utils", "libsecret-tools", "wl-clipboard",
-                    "xdg-utils", "xclip", "libnotify-bin"] {
+                    "xdg-utils", "xclip", "libnotify-bin", "libglib2.0-0t64"] {
             #expect(build.contains(dep), "build-deb.sh Depends does not name \(dep)")
         }
+        // The notification's D-Bus call links GIO (libglib2.0-0t64 above carries libgio;
+        // libnotify-bin stays for the generic fallback), and the engine's link names its
+        // object and libraries, as it names every target's.
+        let makefile = try read("IBus/Makefile")
+        #expect(makefile.contains("CNotify.o"))
+        #expect(makefile.contains("gio-2.0"))
         #expect(build.contains("$ORIGIN/../lib/allinoneime"))
         #expect(build.contains("env -u LD_LIBRARY_PATH ldd"))
         #expect(!build.contains("LD_LIBRARY_PATH=\""))

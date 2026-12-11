@@ -333,24 +333,50 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     static let ownStoreNames: Set<String> = [
         "config.json", "linux-defaults.json", "clipboard-history.json",
         "open-history.json", "agent-watch.json", "reminders.json", "usage.json",
-        "contacts.vcf", "firstrun-done", "clipboard-images",
-        // The notes folder whole: excluded by name, the walk neither lists
-        // nor enters it, so no note's file name surfaces either (batch 7 S5).
-        "notes",
+        "contacts.vcf", "firstrun-done",
     ]
 
+    /// This shell's own folders under the config/data directories, excluded
+    /// whole by path — the folder itself and everything under it, however
+    /// deep: the notes and the clipboard's images are the user's private
+    /// store, and Rime's and the voice model's files are machinery, none of
+    /// it a row to open. By path, not by name, so a user's own `notes.txt`
+    /// beside them (or a `notes` folder elsewhere) still lists.
+    static let ownStoreFolders: Set<String> = [
+        "notes", "clipboard-images", "rime", "rime-pack-data", "voice",
+    ]
+
+    /// Whether `path` is one of this shell's own store files or stands under
+    /// one of its own folders: the one judgement the walk and the history
+    /// rows share, so a path the walk would never list can't surface from
+    /// what `@open` opened before either. Only inside the own directories:
+    /// the same names in the user's own folders are the user's.
     static func isOwnStoreFile(_ path: String,
                                ownDirectories: [URL] = [CorePaths.configDir, CorePaths.dataDir]) -> Bool {
-        let name = (path as NSString).lastPathComponent
-        guard ownStoreNames.contains(name) || name.contains(".corrupt-")
-                || name.hasPrefix("usage.json.unreadable-")
-                || (name.hasSuffix(".lock") && ownStoreNames.contains(
-                    String(name.dropLast(".lock".count)))) else { return false }
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        return ownDirectories.contains { directory in
+        for directory in ownDirectories {
             let root = directory.standardizedFileURL.path
-            return standardized == root || standardized.hasPrefix(root + "/")
+            guard standardized.hasPrefix(root + "/") else { continue }
+            let relative = standardized.dropFirst(root.count + 1)
+            let components = relative.split(separator: "/")
+            guard let first = components.first else { continue }
+            if ownStoreFolders.contains(String(first)) { return true }
+            let name = String(components.last ?? "")
+            // Set-aside corrupt copies and the usage store's unreadable
+            // copies, wherever under the own directories they stand.
+            if name.contains(".corrupt-") || name.hasPrefix("usage.json.unreadable-") {
+                return true
+            }
+            // The store files themselves and any lock file directly in an
+            // own directory (`reminder-daemon.lock`, `rime-sync.lock`, a
+            // store's own `.lock`): machinery, not rows. A lock file deeper
+            // in a user's subfolder there is the user's.
+            if components.count == 1,
+               ownStoreNames.contains(name) || name.hasSuffix(".lock") {
+                return true
+            }
         }
+        return false
     }
 
     static func walk(roots: [URL], limit: Int = fileIndexLimit,

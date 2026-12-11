@@ -18,7 +18,7 @@ window/CLI/terminal/voice; packaging and this document). Several fixes deliberat
 safety, and the ledger below was re-marked against the repaired behaviour, not the pre-review claims:
 a field whose client never told a content type is now *unknown* and its selection is not read (an
 ordinary GTK field that never sets a type loses selection reading — the password rule's safe side);
-desktop notifications carry generic words, never the reminder's or agent's text; a `claude --bg`
+desktop notifications then carried generic words only (round 14 sends the reminder's and agent's own text over D-Bus, never argv — the generic words remain the notify-send fallback's); a `claude --bg`
 prompt still travels in claude's own argv (the core's launcher contract — the shell's own terminal
 and notification paths no longer put prompts in argv); the secret store's write rollback is
 implemented but has no fault-injection test (its same-second rewrite is regression-tested
@@ -38,7 +38,7 @@ macOS user-visible surface, as inventoried 2026-12-09:
 | Built-in @ commands | 14 (+ `edit`, custom, plugin, script, snippet commands) | the session runs them all; what each can *do* depends on the services below |
 | Input behaviour (panels, menus, voice, clipboard panel, ghost text…) | ~40 | the typing core of it, the clipboard panel for texts (round 6), and round 8's voice input, inline ghost text and type-out — each with its differences recorded in gaps 5, 10 and 11 |
 | Platform services (search, clipboard history, notes, reminders…) | ~20 clusters | round 6's five (`@open`'s app + file search, clipboard write and read, clipboard history, `xdg-open`/`gio launch`), round 7's notes folder, reminder store and terminal launching, round 9's reminder alarm and Week store, round 10's `@open` content search — the ledger at the end counts them item by item |
-| Installer + first-run onboarding | ~8 | a `.deb` is built, an enable-steps README written (round 10, gap 13), and the clean-state install acceptance passed (round 11 — which first caught and fixed a package whose binaries could not start); round 12 added the updater, the first-run window, and the separate voice-assets package |
+| Installer + first-run onboarding | ~8 | a `.deb` is built, an enable-steps README written (round 10, gap 13), and the clean-state install acceptance passed (round 11 — which first caught and fixed a package whose binaries could not start; re-run on the rebuilt package as round 13, the reviewers' release gate, and passed); round 12 added the updater, the first-run window, and the separate voice-assets package |
 
 ## Aligned already (verified in the desktop acceptances)
 
@@ -52,8 +52,10 @@ macOS user-visible surface, as inventoried 2026-12-09:
 - **Config**: the same file, the same format, read by the same `Config.load` (`SessionServices.linux`).
   A config written on the Mac means the same thing here, minus the platform pieces below.
 - **Timers, notices, copy, open**: the bridge answers the session's timers, shows notices as IBus auxiliary
-  text (desktop notification bubbles, where used, carry generic words only — never the user's text),
-  copies through `xclip`/`wl-copy`, opens through `xdg-open`.
+  text (desktop notification bubbles carry the reminder's/agent's own text over D-Bus since
+  round 14, never in argv; the notify-send fallback keeps generic words),
+  copies through `xclip`/`wl-copy`, opens through `xdg-open`. (The parenthetical above is round 14's
+state; desktop bubbles now carry the reminder's/agent's own text over D-Bus.)
 
 ## The gaps, by user value
 
@@ -240,14 +242,17 @@ local wall-clock with no offset, so a timezone change after arming moves the abs
 with the wall clock and a DST gap/repeated hour is resolved by systemd's calendar rules; the
 watcher fires on the stored absolute date, and the atomic claim means whichever reaches it
 first fires it once. One difference stands, the test desktop's rather than the shell's:
-it runs no notification server, so the firing's `notify-send` call is bus-verified but no bubble can
-appear there; a desktop that runs one displays it. The bubble's words are generic ("Reminder
-due") — the title itself never travels in `notify-send`'s argv or the journal (a review-fix), where
-the Mac's notification shows the reminder. A date-only reminder (「明天开会」 with no time) behaves
+it runs no notification server, so no bubble can appear there; a desktop that runs one displays
+it. Since round 14 the notification goes over D-Bus (`org.freedesktop.Notifications.Notify`
+through GIO, `CNotify`) with the reminder's own title, as the Mac's shows it — the title never
+travels in any argv or the journal; where D-Bus doesn't answer, the `notify-send` fallback keeps
+the generic words ("Reminder due"). Round 14 verified both against a fake notification server
+and an argv-recording `notify-send` shim. A date-only reminder (「明天开会」 with no time) behaves
 as the Mac's does: due that day, no alarm on either platform — that part is aligned, not a gap.
 Contacts are the desktop's vCard files read for `@imessage`'s address book (`LinuxContacts`):
-read-only, no sender behind them, and the parser is a subset (no quoted-printable/charset decoding
-of every vCard flavour), hence ◐.
+read-only, no sender behind them; quoted-printable/base64 and charset decoding (round 14:
+CHARSET-only values too) cover the common flavours, and Evolution/GNOME Contacts folders are
+walked — the coverage still isn't a system address book, hence ◐.
 
 ### 9. `@agent` and terminal commands
 **Terminal launching wired and desktop-verified (round 7); the background story stands.** The
@@ -333,12 +338,18 @@ and the build's output was swallowed). The build now shows its output, fails whe
 verifies the staged closure with `ldd` and no `LD_LIBRARY_PATH` (and refuses libraries resolving
 to the build machine's trees), and `packaging/check-package.sh` asserts the staged tree and the
 finished `.deb` — data incl. Quick, manifest, Depends, conffiles, notices — before the build
-reports success. The rebuilt package's contents are verified that way; a clean-state install of
-*this* build has not been re-run, so the `.deb`, the uninstall path and the clean-state acceptance
-are ◐ in the ledger until it is. The two `.deb` files currently in `packaging/out/`
-(`allinoneime_0.7.7_amd64.deb` and `allinoneime-voice_0.7.7_amd64.deb`, built 2026-12-10) are
-exactly those rebuilt packages awaiting that clean-state install verification — not release
-artifacts, and not leftovers of an older build. The updater is ◐ likewise: the schedule-gated check runs and
+reports success. The rebuilt package's clean-state install was then re-run as round 13
+(2026-12-10, the owner's go-ahead — the reviewers' release gate): the 69,056,712-byte
+`allinoneime_0.7.7_amd64.deb` installed into a clean state (one declared dependency,
+`wl-clipboard`, fetched by apt's fix-up), typed `nihao` → 你好， selected candidates, ran
+`@improve` end to end against the local Ollama endpoint, and uninstalled clean (129 of 142
+paths gone on `dpkg -r`; the rest shared system directories plus one registered conffile that
+`dpkg -P` removes). One finding rode along: Quick did not engage in the packaged build via the
+CLI-written scheme, though round 12 accepted it on the manual deployment — named in round 13,
+root-caused and fixed in round 14 (the cold start forced the schema list back to full pinyin,
+and a selection attempted mid-deployment stayed latched off; `ab` then gave Quick candidates
+明/閒/晴/日月 on the desktop). pinyinScheme's ◐ stands for its other recorded reasons. The voice package's file-level acceptance remains round 12's; it
+was not re-installed in round 13. The updater is ◐ likewise: the schedule-gated check runs and
 fetched the live signed manifest (round 12), but a new version arrives as a new package — there is
 no self-installing update as on the Mac. A first-run window stands (round 12), and the voice assets
 ship as the separate `allinoneime-voice` package (its model hash-pinned at build time). IBus
@@ -374,7 +385,7 @@ The changelog fragment for these rounds' user-visible changes (AGENTS.md rule 15
 `Linux/changes/linux-port.md` — inside `Linux/` because this work is confined there; on merge it
 moves to the repository's `changes/linux-port.md` unchanged.
 
-## The ledger （一比一总账， review-fix pass, 2026-12-10)
+## The ledger （一比一总账， review-fix pass 2026-12-10, round 14 2026-12-10/11)
 
 Every named, checkable item in the inventory above, counted once, with its state after round 12 and
 the five-batch review-fix pass. Settings are counted by their 55 indexed spots (not by the ~95
@@ -391,14 +402,18 @@ improve and translate in Commands — each now carrying the ◐ of the platform 
 None is a new breakage: most are the ledger's own ◐ definition applied where round 12 had recorded
 ✓ for stub/fake-verified or degradation-carrying items, and the rest are the pass's deliberate
 safety trades (unknown content type not read, generic notification words, concealed copies not
-recorded) and the rebuilt package awaiting a fresh clean-state install. Each ◐ names its reason in
+recorded) and, at the pass's end, the rebuilt package awaiting a fresh clean-state install
+(since run and passed, round 13). Each ◐ names its reason in
 the gaps above.
 
-**Settings — 55 spots: ✓ 24 · ◐ 29 · eco 2 · ✗ 0**
-- Common (9): inputLanguages ✓ · pinyinScheme ◐ · chineseCharacters ◐ · switchKey ◐ ·
-  candidateLayout ◐ · magicKey ✓ · outputLanguages ◐ · clipboardHistory ◐ (no targets tool → not recorded, gap 6) · autocomplete ✓
-- Input & keys (7): fuzzyPinyin ◐ · personalDictionaries ✓ · removedCandidates ◐ ·
-  textReplacements eco · englishWords ◐ · codingLanguage ◐ · actionKey ◐
+**Settings — 55 spots: ✓ 33 · ◐ 20 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
+characters, layout, output-language, fuzzy, removed-candidate, English-word, AWS-profile and
+Rime-folder spots gained their window controls + CLI/dump fields, desktop-verified round 14)
+- Common (9): inputLanguages ✓ · pinyinScheme ✓ · chineseCharacters ✓ · switchKey ◐ ·
+  candidateLayout ✓ · magicKey ✓ · outputLanguages ✓ · clipboardHistory ◐ (no targets tool → not recorded, gap 6) · autocomplete ✓
+- Input & keys (7): fuzzyPinyin ✓ · personalDictionaries ✓ · removedCandidates ✓ ·
+  textReplacements eco · englishWords ✓ · codingLanguage ◐ · actionKey ◐ (presets in the window;
+  the Option-tap presets are the Mac's gesture, unproven here)
 - Suggestions (3): suggestions ◐ (completion sources unwired, gap 10) · suggestionsInsert ✓ ·
   appInserts ✓
 - Privacy (7): hideSensitive ✓ · wordsToHide ✓ · appsWithoutAI ◐ (WM_CLASS key space, gap 4) ·
@@ -407,37 +422,36 @@ the gaps above.
 - Interface (4): menuBarIcon ◐ · interfaceLanguage ◐ (untranslated strings stay English, gap 4) ·
   iCloudSync eco · keyHints ✓
 - Advanced (5): typeOut ✓ · useSelection ◐ · previousAppSettings ◐ (WM_CLASS key space) ·
-  configFile ✓ · rimeFolder ◐
-- AI (11): provider ✓ · model ✓ · apiKey ◐ (the Secret Service store's degradation, gap 1) · awsProfile ◐ · baseURL ✓ · testConnection ✓ ·
-  rewriteStyles ✓ · improveTranslates ✓ · jargonList ◐ · questionContinueIn ◐ (no signed-in CLI
+  configFile ✓ · rimeFolder ✓
+- AI (11): provider ✓ · model ✓ · apiKey ◐ (the Secret Service store's degradation, gap 1) · awsProfile ✓ · baseURL ✓ · testConnection ✓ ·
+  rewriteStyles ✓ · improveTranslates ✓ · jargonList ◐ (the library is read and followed since round 14; no window control to open/edit it yet) · questionContinueIn ◐ (no signed-in CLI
   verified, gap 2) · rememberQuestions ✓
 - Commands (6): customCommands ✓ · agent ✓ · notes ✓ · plugins ◐ · scriptExtensions ◐ ·
   extensionSources ✓
 - About (3): updates ◐ · troubleshoot ◐ · reportIssue ◐
 
-**Commands — 19: ✓ 6 · ◐ 12 · eco 1 · ✗ 0**
+**Commands — 19: ✓ 7 · ◐ 11 · eco 1 · ✗ 0**
 - Built in (14): improve ◐ · translate ◐ (the AI pipeline's ◐ below: cloud endpoint unverified, gap 1) · question ◐ (CLI answers unverified signed-in, gap 2) ·
   agent ◐ (background/hand-off gated on sign-in, gap 9) · open ◐ (content index bounded, gap 7) ·
-  reply ◐ · note ◐ (Notion target by hand, gap 8) · reminder ◐ (generic notification words,
-  gap 8) · js ✓ · tasks ◐ · settings ✓ · imessage eco · reportIssue ◐ · stats ✓
+  reply ◐ · note ◐ (Notion target resolvable in the window since round 14; a real token unverified, gap 8) · reminder ✓ (the due notification carries the reminder's own text over D-Bus, round 14) · js ✓ · tasks ◐ · settings ✓ · imessage eco · reportIssue ◐ · stats ✓
 - Plus (5): edit ✓ · custom ✓ · plugin ◐ · script ◐ · snippet ✓
 
-**Input behaviour — 40: ✓ 21 · ◐ 19 · eco 0 · ✗ 0**
+**Input behaviour — 40: ✓ 23 · ◐ 17 · eco 0 · ✗ 0**
 - ✓: full pinyin · shuangpin · the English word engine · candidate paging (index proof below) ·
   number selection · candidate deletion by right-click · candidate deletion by ⌃⌦ · deleted
-  candidates persisting · word learning · the fuzzy-pinyin patch · the schema list following the
+  candidates persisting · word learning · the fuzzy-pinyin patch · the simplified/traditional patch (國家 typed round 14) · notices (the reminder's/agent's own words over D-Bus, round 14) · the schema list following the
   config · background deployment · drafts kept across focus · the Magic Key list and its filtering ·
   per-command panels · the clipboard panel for texts · on-device recognition (file-source
   verified, gap 5) · session timers · copy/open outputs · English word learning · Quick （速成； ✓ on the condition its data is present — it ships in
   the package's shared rime folder, gap 13; a pack-only install without the staged data has no Quick)
-- ◐: Zhuyin · Wubi · learned-word sync (manual only) · the simplified/traditional patch · the
+- ◐: Zhuyin · Wubi · learned-word sync (manual only) · the
   shape-code patch · hands-free voice · the status menu (the IBus panel's, not our own) · the
   panel's input line (an IBus preedit) · composition over the XIM bridge (GTK XIM clients compose
   and commit; native Xt/Xlib XIM clients still receive Latin only — IBus's bridge, not the shell) ·
   selection reading (unknown content type not read, gap 3) · selection replacement (likewise) ·
   the password-field rule (safe-side semantics, gap 3) · ghost text (gap 10) · type-out (gap 11) ·
   hold-to-talk voice (microphone unverified, gap 5) · per-app learned starts (WM_CLASS key space) ·
-  notices (generic words in bubbles) · clipboard images (dimensions, no thumbnails, gap 6) ·
+  clipboard images (dimensions, no thumbnails, gap 6) ·
   voice live partials (re-recognition, not streaming, gap 5)
 
 Candidate paging's index semantics, proved from the code: the bridge hands the panel model's rows
@@ -449,18 +463,17 @@ the rows last shown — on both sides; the table's page size (10) only pages the
 renumbers a row, so a click on a later page picks the row it shows. (Mouse paging through a real
 GNOME panel remains in the unverified scope at the top.)
 
-**Platform services — 26: ✓ 10 · ◐ 14 · eco 1 · ✗ 1**
+**Platform services — 26: ✓ 11 · ◐ 13 · eco 1 · ✗ 1**
 - ✓: `@open`'s app index · `@open`'s file-name index · `@open`'s history · the clipboard history
-  store (the store; recording is ◐ where no targets tool exists, gap 6) · notes to a Markdown folder · the reminder store · terminal launching ·
+  store (the store; recording is ◐ where no targets tool exists, gap 6) · notes to a Markdown folder · the reminder store · reminder firing (the due text over D-Bus, fake-server verified round 14) · terminal launching ·
   program-installed answers · the Week stats store · the autocomplete store
 - ◐: the Secret Service key store (no keyring → saves fail; rollback untested by fault injection,
   gap 1) · the AI provider pipeline (stub round 4; a real local model round 12; a cloud endpoint
   unverified, gap 1) · Claude sessions (fake round 5; real binary to its sign-in demand round 12,
   gap 2) · Codex sessions (likewise) · Kiro sessions (likewise) · Antigravity sessions (file-based
   sign-in only, gap 2) · `@open`'s content index (bounded, own data excluded, gap 7) · clipboard
-  read/write (Wayland path unexercised, gap 6) · reminder firing (generic words, bubble
-  bus-verified only, gap 8) · the voice recognition service (microphone unverified, gap 5) ·
-  contacts (read-only vCard subset, gap 8) · Notion notes (target resolved by hand, gap 8) ·
+  read/write (Wayland path unexercised, gap 6) · the voice recognition service (microphone unverified, gap 5) ·
+  contacts (read-only vCard subset, gap 8) · Notion notes (resolve wired round 14; a real token unverified, gap 8) ·
   background agents (`@tasks`' service half: the monitor is built and unit-tested and the panel
   opens; it lists real Claude background sessions, and this machine has none until Claude is
   signed in) · the Claude session hand-off (built and unit-tested; a live hand-off needs a live
@@ -470,17 +483,24 @@ GNOME panel remains in the unverified scope at the top.)
   `IBusText` only; the headers put icons on `IBusEngineDesc` and `IBusProperty`, never on a
   candidate. No IBus engine can show one.
 
-**Installer & onboarding — 8: ✓ 3 · ◐ 4 · eco 1 · ✗ 0**
+**Installer & onboarding — 8: ✓ 6 · ◐ 1 · eco 1 · ✗ 0**
 - ✓: the enable-steps README · a first-run window (round 12) · the voice assets in a package
-  (the separate `allinoneime-voice` .deb, model hash-pinned)
-- ◐: the `.deb` (rebuilt with data asserted in it; clean-state install of this build pending,
-  gap 13) · the uninstall path (manifest-aligned and checked; exercised on the round-11 build) ·
-  the clean-state install acceptance itself (round 11's build) · an updater (check verified;
-  installs arrive as packages, gap 13)
+  (the separate `allinoneime-voice` .deb, model hash-pinned) · the `.deb` (rebuilt with data
+  asserted in it; clean-state install of this build passed round 13, gap 13) · the uninstall
+  path (exercised on the round-13 build: 129/142 paths gone on remove, the conffile on purge) ·
+  the clean-state install acceptance itself (round 13, this build)
+- ◐: an updater (check verified; installs arrive as packages, gap 13)
 - eco: the permission Doctor
 
-**Total — 148 items: ✓ 64 aligned · ◐ 78 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
-(24 + 6 + 21 + 10 + 3 = 64; 29 + 12 + 19 + 14 + 4 = 78; 64 + 78 + 5 + 1 = 148.)
+**Total — 148 items: ✓ 80 aligned · ◐ 62 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
+(33 + 7 + 23 + 11 + 6 = 80; 20 + 11 + 17 + 13 + 1 = 62; 80 + 62 + 5 + 1 = 148. Round 13 moved
+the `.deb`, the uninstall path and the clean-state acceptance from ◐ to ✓ (64 + 3 = 67);
+round 14 moved 13 more (the settings controls above, reminder + its firing + notices on the
+D-Bus notification path, and the simplified/traditional patch): 67 + 13 = 80, 75 − 13 = 62.
+Quick in the packaged build — round 13's open finding — is fixed and desktop-verified round 14:
+the selection attempted during librime's deployment had latched off for the field's life because
+level one never reported `.starting` and the engine was never invalidated; both signals are now
+the Mac's, and the start writes the settings' own schema list instead of forcing full pinyin.)
 The one still missing, by name: icons on `@open`'s rows — not unfinished but impossible on this
 platform, for the protocol reason recorded above. Two findings ride along: installing a language
 pack through Core's `LanguagePackLibrary` always fails on a GNU-tar system (its `unpack` passes
@@ -490,7 +510,7 @@ zh-pinyin 1.0.0 pack contains no Quick data (Core's comments put it in 1.1.0, un
 data is staged from the same upstreams the pack is built from — and now also ships in the `.deb`'s
 shared rime folder — the installed pack winning where it has the file.
 
-**Tests.** The Linux package's suite is the count `swift test` reports on this tree (188 tests at
+**Tests.** The Linux package's suite is the count `swift test` reports on this tree (227 tests at round 14's end, 188 at
 the review-fix pass's end: the 151 the first four batches left, plus the later batches'
 regressions; the old 65/65 and 82 figures in acceptance rounds are those rounds' counts, not
 today's). File-size debt (AGENTS.md rule 8, 400 lines of code): `SessionBridge.swift` (one state

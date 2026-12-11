@@ -115,11 +115,11 @@ import Glibc
         let folder = tempFolder("agent-corrupt")
         let file = folder.appendingPathComponent("agent-watch.json")
         try Data("{\"tasks\":".utf8).write(to: file)
-        let monitor = LinuxAgentMonitor(file: file, notify: { _, _ in })
+        let monitor = LinuxAgentMonitor(file: file, notify: { _ in })
         #expect(monitor.watchedTasks.isEmpty)
         #expect(corruptAsides(in: folder).count == 1)
         monitor.track(id: "abc", prompt: "do a thing")
-        let reloaded = LinuxAgentMonitor(file: file, notify: { _, _ in })
+        let reloaded = LinuxAgentMonitor(file: file, notify: { _ in })
         #expect(reloaded.watchedTasks.map(\.id) == ["abc"])
     }
 
@@ -287,7 +287,7 @@ import Glibc
         let scheduler = LinuxReminderScheduler(store: store, systemdDir: folder,
                                                systemdAvailable: { true },
                                                toolPath: "/opt/my tools/allinoneime-config",
-                                               notify: { _, _ in })
+                                               notify: { _ in })
         var stored = store.add(ReminderDraft(title: "x", due: nil, hasTime: true,
                                              date: Date(timeIntervalSince1970: 2_000_000_000),
                                              writtenAsRepeating: false))

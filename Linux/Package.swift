@@ -39,9 +39,19 @@ let package = Package(
         // this thin layer gives them fixed signatures for `SecretServiceStore.swift`.
         .target(name: "CSecretService", dependencies: ["CLibSecret"]),
 
+        // GIO's C API (the session bus), as `CLibSecret` is libsecret's: the library is the
+        // system's to link (the libglib2.0 package, where its `gio-2.0.pc` points).
+        .systemLibrary(name: "CGio", pkgConfig: "gio-2.0"),
+
+        // The desktop notification's call, in C: one synchronous D-Bus call to the session's
+        // notification server behind a fixed signature, for `LinuxDesktopNotification.swift` —
+        // the title and body travel as D-Bus parameters, never in a process's argv.
+        .target(name: "CNotify", dependencies: ["CGio"]),
+
         // The Linux shell's library: `Platform.linux`, `SessionServices.linux`, the IBus key mapping, the per-field
         // session bridge (the InputController's counterpart) and the C ABI the IBus engine in IBus/ calls.
-        .target(name: "AllInOneIMELinux", dependencies: [core("AllInOneIMECore"), "CRimeLinux", "CSecretService"]),
+        .target(name: "AllInOneIMELinux",
+                dependencies: [core("AllInOneIMECore"), "CRimeLinux", "CSecretService", "CNotify"]),
 
         .executableTarget(name: "AllInOneIMEConfig", dependencies: ["AllInOneIMELinux", core("AllInOneIMECore")]),
 

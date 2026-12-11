@@ -70,6 +70,27 @@ public final class RimeEngine: PinyinEngine {
     private var api: UnsafeMutablePointer<RimeApi> { RimeServiceLinux.shared.api }
     private var service: RimeServiceLinux { RimeServiceLinux.shared }
 
+    /// Whether librime can make this field a session now: false while it deploys, which is when the
+    /// core is told level one is `.starting` (`SessionServices.linux`) — as the Mac tells it — rather
+    /// than handed an engine whose first schema selection would fail and never be asked for again.
+    var isReadyForSession: Bool { service.isReady }
+
+    /// Whether the core may keep this engine across keys (`SessionServices.engineIsValid`, the Mac's
+    /// generation check): false while librime deploys, and false once a redeploy or sync has dropped
+    /// this engine's session. The core then drops the engine and clears the schema it had selected —
+    /// including a selection that failed during deployment — so the next engine it takes selects the
+    /// settings' schema afresh on the session made after the deployment. Without this a Quick (or
+    /// Shuangpin) selection attempted mid-deployment stayed latched off for the field's whole life,
+    /// its session typing full pinyin (the packaged build's Quick never engaging).
+    var isValid: Bool {
+        Self.isValid(ready: service.isReady, generation: service.generation,
+                     sessionGeneration: sessionGeneration, hasSession: sessionID != nil)
+    }
+
+    static func isValid(ready: Bool, generation: Int, sessionGeneration: Int, hasSession: Bool) -> Bool {
+        ready && (!hasSession || sessionGeneration == generation)
+    }
+
     /// This field's session and its generation, made on a later key if librime was still deploying when
     /// the engine was, and made anew when a redeploy or a sync dropped it (the generation moved): the
     /// removed candidates are given to a new session again, as the Mac's new session is given them.

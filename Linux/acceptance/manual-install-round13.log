@@ -1,0 +1,151 @@
+make: Entering directory '/home/hatch/workspace/allinoneime-linux-port/Linux/IBus'
+cd .. && swift build -c release
+warning: 'linux': prohibited flag(s): -pthread, -pthread
+Building for production...
+[Computing dependencies]
+[Constructing description]
+[Pre-planning 1 / 452]
+[Planning 310 / 452]
+[Planning 415 / 452]
+[Planning deferred tasks]
+[Constructing 997 / 1293]
+[Starting]
+[7 / 38] AllInOneIMELinux
+[16 / 49] AllInOneIME-Core_AllInOneIMECore
+[21 / 53] AllInOneIMEText
+[23 / 50] CSecretService
+[25 / 51] CryptoBoringWrapper
+[26 / 51] Crypto
+[27 / 53] Crypto
+[29 / 53] AllInOneIMEText
+[31 / 54] AllInOneIMEQuickJS
+[32 / 54] AllInOneIMEQuickJS
+[33 / 50] Crypto
+[34 / 50] AllInOneIMECore
+[35 / 51] AllInOneIMECore
+[37 / 52] AllInOneIMECore
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/ClaudeSessionManager.swift:356:17: [1;33mwarning: [1;39mvariable 'actions' was never mutated; consider changing to 'let' constant[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/variable-never-mutated\VariableNeverMutated]8;;\]
+ [0;36m354 |[0;0m             // With the web tools as they are: a question with text the user didn't type starts it again kept to the web
+ [0;36m355 |[0;0m             // it may reach (`Request.web`).
+ [0;36m356 |[0;0m             var actions = follow(&state, web: .open)
+     [0;36m|[0;0m                 `- [1;33mwarning: [1;39mvariable 'actions' was never mutated; consider changing to 'let' constant[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/variable-never-mutated\VariableNeverMutated]8;;\]
+ [0;36m357 |[0;0m             // Never two processes: one still ending (the conversation it was on left just now) is waited for.
+ [0;36m358 |[0;0m             guard state.running != nil || state.retiring.isEmpty else {
+
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/Composer.swift:3402:54: [1;33mwarning: [1;39mtrailing closure in this context is confusable with the body of the statement; pass as a parenthesized argument to silence this warning[0;0m
+[0;36m3400 |[0;0m         if lists.query != key {
+[0;36m3401 |[0;0m             // Another command's list: the rows of the one before go.
+[0;36m3402 |[0;0m             if let shown = lists.query, shown.prefix { $0 != "\u{0}" } != key.prefix { $0 != "\u{0}" } {
+     [0;36m|[0;0m                                                      `- [1;33mwarning: [1;39mtrailing closure in this context is confusable with the body of the statement; pass as a parenthesized argument to silence this warning[0;0m
+[0;36m3403 |[0;0m                 lists.clear(everything: true)
+[0;36m3404 |[0;0m                 (listAnswered, listActsWhenAnswered, listRerun) = (nil, nil, nil)
+
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/Composer.swift:3402:86: [1;33mwarning: [1;39mtrailing closure in this context is confusable with the body of the statement; pass as a parenthesized argument to silence this warning[0;0m
+[0;36m3400 |[0;0m         if lists.query != key {
+[0;36m3401 |[0;0m             // Another command's list: the rows of the one before go.
+[0;36m3402 |[0;0m             if let shown = lists.query, shown.prefix { $0 != "\u{0}" } != key.prefix { $0 != "\u{0}" } {
+     [0;36m|[0;0m                                                                                      `- [1;33mwarning: [1;39mtrailing closure in this context is confusable with the body of the statement; pass as a parenthesized argument to silence this warning[0;0m
+[0;36m3403 |[0;0m                 lists.clear(everything: true)
+[0;36m3404 |[0;0m                 (listAnswered, listActsWhenAnswered, listRerun) = (nil, nil, nil)
+
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/Converter.swift:149:26: [1;33mwarning: [1;39mimmutable value 'sent' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m147 |[0;0m         // Sensitive values hidden from the model (`Redaction`), put back in what it writes. A refine's turns (the
+[0;36m148 |[0;0m         // answers shown, the instructions) are hidden after the text, so its values keep the placeholders they had.
+[0;36m149 |[0;0m         let (redaction, (sent, lastMessage)) = redacting(route) { redaction -> (String, String) in
+    [0;36m|[0;0m                          `- [1;33mwarning: [1;39mimmutable value 'sent' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m150 |[0;0m             let sent = redaction?.hide(input) ?? input
+[0;36m151 |[0;0m             return (sent, Self.hideTurns(turns, with: &redaction) ?? sent)
+
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/Reply.swift:311:26: [1;33mwarning: [1;39mimmutable value 'sent' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m309 |[0;0m         let tone = TranslateMode.tone(app: app, config: config)
+[0;36m310 |[0;0m         let appClass = AppClass(app: app)
+[0;36m311 |[0;0m         let (redaction, (sent, lastMessage)) = redacting(route) { redaction -> (String, String) in
+    [0;36m|[0;0m                          `- [1;33mwarning: [1;39mimmutable value 'sent' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m312 |[0;0m             let sent = redaction?.hide(input) ?? input
+[0;36m313 |[0;0m             return (sent, Self.hideTurns(turns, with: &redaction) ?? sent)
+
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/Session/InputSession+ClipboardHistory.swift:524:41: [1;33mwarning: [1;39mimmutable value 'paged' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m522 |[0;0m         guard clipboard.shown, !clipboard.rows.isEmpty || filtered else { return nil }
+[0;36m523 |[0;0m         let t = InterfaceWords(language: UIText.language)
+[0;36m524 |[0;0m         let all = clipboard.rows.count, paged = ListPage.turns(all)
+    [0;36m|[0;0m                                         `- [1;33mwarning: [1;39mimmutable value 'paged' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m525 |[0;0m         let window = ListPage.window(first: ListPage.first(top: clipboard.top, chosen: clipboard.chosen, count: all), count: all)
+[0;36m526 |[0;0m         let selection = all == 0 ? [] : clipboardSelection()
+
+/home/hatch/workspace/allinoneime-linux-port/Core/Sources/AllInOneIMECore/Session/InputSession.swift:226:23: [1;33mwarning: [1;39mimmutable value 'self' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+ [0;36m224 |[0;0m         // The recipients in the address book as last read, on the key.
+ [0;36m225 |[0;0m         composer.instantRecipients = { [weak self] query in
+ [0;36m226 |[0;0m             guard let self, let contacts = services.cachedContacts() else { return nil }
+     [0;36m|[0;0m                       `- [1;33mwarning: [1;39mimmutable value 'self' was never used; consider replacing with '_' or removing it[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+ [0;36m227 |[0;0m             let found = RecipientSearch.results(query, contacts: contacts, recent: services.loadRecentHandles())
+ [0;36m228 |[0;0m             return (found, SessionTasks.recipientNote(found, query: query, contacts: contacts, language: UIText.language))
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+[#VariableNeverMutated]: <https://docs.swift.org/compiler/documentation/diagnostics/variable-never-mutated>
+[38 / 49] AllInOneIMELinux
+[39 / 49] AllInOneIMELinux
+/home/hatch/workspace/allinoneime-linux-port/Linux/Sources/AllInOneIMELinux/LinuxSettingsWindow.swift:104:20: [1;33mwarning: [1;39m'init(cString:)' is deprecated: Use String(decoding: array, as: UTF8.self) instead, after truncating the null termination.[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration\DeprecatedDeclaration]8;;\]
+[0;36m102 |[0;0m         let count = readlink("/proc/self/exe", &buffer, buffer.count - 1)
+[0;36m103 |[0;0m         guard count > 0 else { return nil }
+[0;36m104 |[0;0m         let path = String(cString: buffer)
+    [0;36m|[0;0m                    `- [1;33mwarning: [1;39m'init(cString:)' is deprecated: Use String(decoding: array, as: UTF8.self) instead, after truncating the null termination.[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration\DeprecatedDeclaration]8;;\]
+[0;36m105 |[0;0m         // A deleted-but-running binary reads back with " (deleted)" appended; its folder is
+[0;36m10[41 / 50] AllInOneIMELinux
+6 |[0;0m         // still where its siblings were installed.
+
+/home/hatch/workspace/allinoneime-linux-port/Linux/Sources/AllInOneIMELinux/SettingsSupport.swift:152:23: [1;33mwarning: [1;39mresult of 'try?' is unused[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m150 |[0;0m         case .none: stats = WeekStats()
+[0;36m151 |[0;0m         }
+[0;36m152 |[0;0m         if let data { [4;39mtry? stats.restore(from: data)[0;0m }
+    [0;36m|[0;0m                       `- [1;33mwarning: [1;39mresult of 'try?' is unused[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m153 |[0;0m         return WeekView(stats.snapshot(for: week))
+[0;36m154 |[0;0m     }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+[46 / 51] allinoneime-config-product
+[48 / 52] AllInOneIMELinux
+[49 / 52] AllInOneIMELinux-product
+/home/hatch/workspace/allinoneime-linux-port/Linux/Sources/AllInOneIMEConfig/dumpPages.swift:43:23: [1;33mwarning: [1;39mexpression implicitly coerced from 'String?' to 'Any'[0;0m
+ [0;36m41 |[0;0m         "notes": [
+ [0;36m42 |[0;0m             "destination": config.notes.destination.rawValue,
+ [0;36m43 |[0;0m             "folder": [4;39mconfig.notes.folder ?? ""[0;0m,
+    [0;36m|[0;0m                       |                   |- [1;39mnote: [1;39mprovide a default value to avoid this warning[0;0m
+    [0;36m|[0;0m                       |                   |- [1;39mnote: [1;39mforce-unwrap the value to avoid this warning[0;0m
+    [0;36m|[0;0m                       |                   `- [1;39mnote: [1;39mexplicitly cast to 'Any' with 'as Any' to silence this warning[0;0m
+    [0;36m|[0;0m                       `- [1;33mwarning: [1;39mexpression implicitly coerced from 'String?' to 'Any'[0;0m
+ [0;36m44 |[0;0m             "notionLabel": config.notes.notion?.label(language: "en") ?? NSNull(),
+ [0;36m45 |[0;0m             "notionTokenSet": NotionAPI.loadToken() != nil,
+
+/home/hatch/workspace/allinoneime-linux-port/Linux/Sources/AllInOneIMEConfig/round12.swift:125:29: [1;33mwarning: [1;39mresult of call to 'createFile(atPath:contents:attributes:)' is unused[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m123 |[0;0m     /// Downloads `url` to `destination` (created 0600); returns the sha256 of what landed.
+[0;36m124 |[0;0m     func run(url: URL, to destination: URL) throws -> String {
+[0;36m125 |[0;0m         FileManager.default.createFile(atPath: destination.path, contents: nil,
+    [0;36m|[0;0m                             `- [1;33mwarning: [1;39mresult of call to 'createFile(atPath:contents:attributes:)' is unused[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\NoUsage]8;;\]
+[0;36m126 |[0;0m                                        attributes: [.posixPermissions: 0o600])
+[0;36m127 |[0;0m         handle = try FileHandle(forWritingTo: destination)
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+[49 / 52] allinoneime-config-product
+[53 / 53] allinoneime-config-product
+Build complete! (424.60 secs)
+cc  -I/usr/include/ibus-1.0 -I/usr/include/glib-2.0 -I/usr/lib/x86_64-linux-gnu/glib-2.0/include -pthread -I/usr/include/libmount -I/usr/include/blkid   -Wall -c engine.c -o build/engine.o
+swiftc  build/main.o build/engine.o ../.build/out/Products/Release-linux-x86_64/AllInOneIMECore.o ../.build/out/Products/Release-linux-x86_64/AllInOneIMELinux.o ../.build/out/Products/Release-linux-x86_64/AllInOneIMEQuickJS.o ../.build/out/Products/Release-linux-x86_64/AllInOneIMEScriptEngine.o ../.build/out/Products/Release-linux-x86_64/AllInOneIMEText.o ../.build/out/Products/Release-linux-x86_64/CCryptoBoringSSL.o ../.build/out/Products/Release-linux-x86_64/CQuickJS.o ../.build/out/Products/Release-linux-x86_64/CSecretService.o ../.build/out/Products/Release-linux-x86_64/CXKCP.o ../.build/out/Products/Release-linux-x86_64/CXKCPShims.o ../.build/out/Products/Release-linux-x86_64/Crypto.o ../.build/out/Products/Release-linux-x86_64/CryptoBoringWrapper.o \
+	-libus-1.0 -lgio-2.0 -lgobject-2.0 -lglib-2.0  -L/usr/local/lib -lrime  -lsecret-1 -lgio-2.0 -lgobject-2.0 -lglib-2.0  -lX11 -Xlinker -lstdc++ -o build/allinoneime-ibus
+rm -rf build/AllInOneIME-Core_AllInOneIMECore.bundle
+cp -rL ../.build/out/Products/Release-linux-x86_64/AllInOneIME-Core_AllInOneIMECore.bundle build/
+chmod -R u=rwX,go=rX build/AllInOneIME-Core_AllInOneIMECore.bundle
+install -Dm755 build/allinoneime-ibus /usr/libexec/allinoneime-ibus
+install -Dm644 allinoneime.xml /usr/share/ibus/component/allinoneime.xml
+rm -rf /usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
+cp -rL ../.build/out/Products/Release-linux-x86_64/AllInOneIME-Core_AllInOneIMECore.bundle /usr/libexec/
+chmod -R u=rwX,go=rX /usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
+install -Dm755 ../.build/release/allinoneime-config /usr/libexec/allinoneime-config
+install -Dm755 ../Settings/allinoneime-settings /usr/libexec/allinoneime-settings
+install -Dm755 ../Settings/allinoneime-firstrun /usr/libexec/allinoneime-firstrun
+install -Dm644 ../Settings/allinoneime-settings.desktop /usr/share/applications/allinoneime-settings.desktop
+install -Dm644 allinoneime-reminders.desktop /etc/xdg/autostart/allinoneime-reminders.desktop
+installing voice assets from /home/hatch/workspace/whisper-build to /usr/local/share/allinoneime/voice
+installing rime-ice data from /home/hatch/workspace/rime-build/rime-ice plus Quick's staged data
+make: Leaving directory '/home/hatch/workspace/allinoneime-linux-port/Linux/IBus'
+installed. Add AllInOneIME in your input sources (README.md has the steps), then switch to it.

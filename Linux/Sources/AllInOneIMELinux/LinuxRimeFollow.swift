@@ -1,5 +1,8 @@
 import AllInOneIMECore
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// Rime's data follows the settings on Linux, as `RimeFuzzy.follow` does on the Mac: the patch for the
 /// fuzzy pinyin pairs the config turns on, for the characters Chinese is typed in and the shape codes
@@ -140,23 +143,7 @@ public enum LinuxRimeFollow {
         var budget = maxDigestTotalBytes
         var parts: [String] = []
         for name in sorted.prefix(maxDigestEntries) {
-            let url = folder.appendingPathComponent(name)
-            // Bounded and never following a link (a FIFO answers at once):
-            // what can't be read — or what the total budget no longer
-            // covers — stamps by its attributes instead.
-            if budget > 0,
-               let data = LinuxPrivateFiles.readBounded(
-                   url, limit: min(maxDigestFileBytes, budget) + 1),
-               data.count <= maxDigestFileBytes, data.count <= budget {
-                budget -= data.count
-                parts.append("\(name)=\(data.count):\(LinuxSHA256.hexDigest(of: data).prefix(16))")
-                continue
-            }
-            let attributes = try? fm.attributesOfItem(atPath: url.path)
-            let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
-            let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
-            let kind = (attributes?[.type] as? FileAttributeType)?.rawValue ?? "?"
-            parts.append("\(name)=unreadable:\(kind):\(size):\(modified)")
+            parts.append(digestPart(name: name, in: folder, budget: &budget))
         }
         if sorted.count > maxDigestEntries {
             parts.append("+\(sorted.count - maxDigestEntries) more")
@@ -164,10 +151,95 @@ public enum LinuxRimeFollow {
         return parts.joined(separator: ",")
     }
 
+    /// One entry's stamp, charging `budget` for every byte read — and for the
+    /// bytes an over-limit or failed read would have cost, so a folder of
+    /// huge files cannot make each focus read the per-file limit again and
+    /// again without the total ever shrinking. The size is known from
+    /// `lstat` first: an over-limit file is stamped by attributes without
+    /// being read at all, and a symlink is never followed for content (a
+    /// link planted there must not pull in whatever it points at) but stamps
+    /// by its target's size and mtime, so the target changing under the same
+    /// name is seen.
+    private static func digestPart(name: String, in folder: URL, budget: inout Int) -> String {
+        let url = folder.appendingPathComponent(name)
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return "\(name)=unreadable:?:-1:-1" }
+        let kind = info.st_mode & S_IFMT
+        if kind == S_IFLNK {
+            return symlinkStamp(name: name, url: url, link: info)
+        }
+        guard kind == S_IFREG else {
+            return "\(name)=unreadable:\(kind):\(info.st_size):\(stampTime(info))"
+        }
+        let size = Int64(info.st_size)
+        var charge = Int(min(size, Int64(maxDigestFileBytes)))
+        if size <= Int64(maxDigestFileBytes), size <= Int64(budget) {
+            let data = LinuxPrivateFiles.readBounded(
+                url, limit: min(maxDigestFileBytes, budget) + 1)
+            if let data, data.count <= maxDigestFileBytes, data.count <= budget {
+                budget -= data.count
+                return "\(name)=\(data.count):\(LinuxSHA256.hexDigest(of: data).prefix(16))"
+            }
+            // Grown past a limit while reading, or unreadable: charge the
+            // larger of its size and what was actually read.
+            charge = max(charge, data?.count ?? 0)
+        }
+        // Over a limit or failed: charge what reading it would have cost
+        // (capped at what is left), then stamp by attributes — past the
+        // budget every later file stamps this way.
+        budget -= min(budget, charge)
+        return "\(name)=unreadable:\(kind):\(size):\(stampTime(info))"
+    }
+
+    /// A symlink's stamp: where it points, and its target's size and mtime
+    /// (the link's own where the target is gone) — same-size content replaced
+    /// under the link moves the target's mtime, and that is the change seen.
+    private static func symlinkStamp(name: String, url: URL, link: stat) -> String {
+        let destination = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? "?"
+        var target = stat()
+        guard stat(url.path, &target) == 0 else {
+            return "\(name)=link:\(destination):gone:\(link.st_size):\(stampTime(link))"
+        }
+        return "\(name)=link:\(destination):\(target.st_size):\(stampTime(target))"
+    }
+
+    /// A file time at nanosecond grain, so a same-size rewrite within one
+    /// second still stamps differently where the filesystem keeps it.
+    private static func stampTime(_ info: stat) -> String {
+        "\(info.st_mtim.tv_sec).\(info.st_mtim.tv_nsec)"
+    }
+
     /// Forgets what was written (`follow` writes it anew at the next focus): a test's, and a caller that
     /// changed the user folder under the service (an acceptance restoring one).
     public static func reset() {
         state.withLock { $0.written = nil; $0.dictionaries = nil }
+    }
+
+    /// The schema list for `scheme` in `userDir`, the pack's scheme data linked in first: Quick's,
+    /// Zhuyin's and Wubi's data comes from the installed language pack (or this shell's staged copy),
+    /// linked into the user folder where librime reads it too, and the list is then checked against
+    /// the user folder, whose files the check can see; a scheme whose data is in the shared folder
+    /// (the package carries Quick's there) is checked against that. `landed` false: the scheme's
+    /// data couldn't be linked, so the list wasn't written for it and the caller tries again later.
+    /// Used by the follow at a focus and by the service's start (`prepareUserFolder`), so the first
+    /// deployment already compiles the settings' scheme instead of full pinyin alone.
+    static func applySchemaList(_ scheme: PinyinScheme, userDir: URL,
+                                shared: URL) throws -> (outcome: PinyinScheme.ListOutcome, landed: Bool) {
+        let packSchemes: [PinyinScheme] = [.quick, .zhuyin, .wubi]
+        let linkReport = LinuxPackRimeData.linkReport(into: userDir)
+        var landed = true
+        if !linkReport.failures.isEmpty {
+            log("the pack's Rime data couldn't all be linked: \(linkReport.failures.joined(separator: ", "))")
+            if packSchemes.contains(scheme),
+               !linkReport.placed.contains("\(scheme.schema).schema.yaml") {
+                landed = false
+            }
+        }
+        let listedAgainst = packSchemes.contains(scheme)
+            && FileManager.default.fileExists(atPath: userDir.appendingPathComponent("\(scheme.schema).schema.yaml").path)
+            ? userDir : shared
+        let outcome = try PinyinScheme.applySchemaList(scheme, userDir: userDir, sharedData: listedAgainst)
+        return (outcome, landed)
     }
 
     /// Writes (or removes) the patch, and the schema list; deploys Rime again when either changed.
@@ -179,25 +251,11 @@ public enum LinuxRimeFollow {
         state.withLock { $0.schemaListWritten = false }
         var landed = true
         let userDir = LinuxPaths.rimeUserDir, shared = LinuxPaths.rimeSharedDir
-        // The pack's scheme data first (Quick's, Zhuyin's, Wubi's): linked into the user folder,
-        // where librime reads it too — the schema list for one of those schemes is then written
-        // against the user folder, whose files the list's check can see.
-        let packSchemes: [PinyinScheme] = [.quick, .zhuyin, .wubi]
-        let linkReport = LinuxPackRimeData.linkReport(into: userDir)
-        if !linkReport.failures.isEmpty {
-            log("the pack's Rime data couldn't all be linked: \(linkReport.failures.joined(separator: ", "))")
-            // A scheme whose data couldn't be linked isn't written for: the next focus tries again.
-            if packSchemes.contains(wanted.scheme),
-               !linkReport.placed.contains("\(wanted.scheme.schema).schema.yaml") {
-                landed = false
-            }
-        }
-        let listedAgainst = packSchemes.contains(wanted.scheme)
-            && FileManager.default.fileExists(atPath: userDir.appendingPathComponent("\(wanted.scheme.schema).schema.yaml").path)
-            ? userDir : shared
         do {
-            let wrote = try PinyinScheme.applySchemaList(wanted.scheme, userDir: userDir, sharedData: listedAgainst) == .written
-            state.withLock { $0.schemaListWritten = wrote }
+            let applied = try applySchemaList(wanted.scheme, userDir: userDir, shared: shared)
+            state.withLock { $0.schemaListWritten = applied.outcome == .written }
+            // A scheme whose data couldn't be linked isn't written for: the next focus tries again.
+            if !applied.landed { landed = false }
         } catch {
             log("the schema list couldn't be written: \(error.localizedDescription)")
             landed = false

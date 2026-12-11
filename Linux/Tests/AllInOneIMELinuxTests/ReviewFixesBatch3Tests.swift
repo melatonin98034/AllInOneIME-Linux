@@ -257,16 +257,17 @@ import Testing
         config.typeOutRate = 33
         try config.write(to: url)
         let cache = LinuxConfigCache(url: url)
-        #expect(cache.load().typeOutRate == 33)
+        // The recheck interval is measured on the monotonic clock; the test moves it by hand.
+        let start = ProcessInfo.processInfo.systemUptime
+        #expect(cache.load(uptime: start).typeOutRate == 33)
         // Corrupted in place (same size class, newer stamp): the last good settings stand,
         // not the defaults.
         try write("{ not json, and longer than before, padding padding padding", to: url)
-        let later = Date().addingTimeInterval(1)
-        #expect(cache.load(now: later).typeOutRate == 33)
+        #expect(cache.load(uptime: start + 1).typeOutRate == 33)
         // Repaired: picked up again.
         config.typeOutRate = 21
         try config.write(to: url)
-        #expect(cache.load(now: later.addingTimeInterval(1)).typeOutRate == 21)
+        #expect(cache.load(uptime: start + 2).typeOutRate == 21)
     }
 
     // MARK: Reminders (S3)
@@ -288,7 +289,7 @@ import Testing
         let notified = LockedBox<[String]>([])
         let armed = LockedBox(0)
         LinuxReminders.add(timedDraft(due: Date().addingTimeInterval(3600)), to: store,
-                           notify: { _, body in notified.withLock { $0.append(body) } },
+                           notify: { content in notified.withLock { $0.append(content.body) } },
                            arm: { _ in armed.withLock { $0 += 1 } })
         #expect(armed.withLock { $0 } == 0)
         #expect(notified.withLock { $0 } == [tr("提醒没能保存", "The reminder couldn't be saved")])
@@ -325,7 +326,7 @@ import Testing
         let systemdDir = folder.appendingPathComponent("systemd", isDirectory: true)
         let scheduler = LinuxReminderScheduler(store: store, systemdDir: systemdDir,
                                                systemdAvailable: { false }, toolPath: "/bin/true",
-                                               notify: { _, _ in })
+                                               notify: { _ in })
         scheduler.arm(stored)  // no user manager: writes nothing
         // Units as a systemd session would have left them, plus another program's unit.
         try write("x", to: systemdDir.appendingPathComponent("allinoneime-reminder-\(stored.id).timer"))

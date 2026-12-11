@@ -108,10 +108,12 @@ public enum LinuxClipboard {
     /// a password manager's, say — must not be handed over under the earlier
     /// offer's clean bill. Concealed now: concealed. Changed at all: failed
     /// (the next look reads the new offer whole). Unchanged: the read stands.
+    /// An offer that couldn't be listed at all (nil on either side) is failed
+    /// too: unknown is not clean, and a concealed copy must not pass just
+    /// because no tool could name its types.
     static func recheck<Value>(_ read: ClipboardRead<Value>, before: [String]?,
                                after: [String]?) -> ClipboardRead<Value> {
-        guard let before else { return read }
-        guard let after else { return .failed }
+        guard let before, let after else { return .failed }
         if isConcealed(after) { return .concealed }
         return Set(after) == Set(before) ? read : .failed
     }
@@ -175,12 +177,17 @@ public enum LinuxClipboard {
     /// allowed: the history recorder's own thread, and the background queue the bridge answers a
     /// clipboard read from — never the engine's main thread (the core's rule 6).
     public static func readText() -> ClipboardRead<String> {
-        let before = targets()
-        if let before, isConcealed(before) { return .concealed }
+        // No targets tool, no read: without the offer the concealed check
+        // cannot be made, and handing the text over anyway is how a password
+        // manager's copy would reach a session (the recorder's rule, alike).
+        guard let before = targets() else { return .failed }
+        if isConcealed(before) { return .concealed }
         return recheck(readTextUnchecked(), before: before, after: targets())
     }
 
-    /// `readText` without the concealed check, for a caller that already holds the targets.
+    /// `readText` without the concealed check, for a caller that already holds
+    /// the targets and has checked them itself — never a session-facing read
+    /// on its own.
     public static func readTextUnchecked() -> ClipboardRead<String> {
         var sawEmpty = false
         for tool in readTextTools {
@@ -199,15 +206,14 @@ public enum LinuxClipboard {
 
     /// The clipboard's image now (its PNG). Waits for its tool, like `readText`.
     public static func readImage() -> ClipboardRead<Data> {
-        let before = targets()
-        if let before {
-            if isConcealed(before) { return .concealed }
-            guard before.contains("image/png") else { return .empty }
-        }
+        guard let before = targets() else { return .failed }
+        if isConcealed(before) { return .concealed }
+        guard before.contains("image/png") else { return .empty }
         return recheck(readImageUnchecked(), before: before, after: targets())
     }
 
-    /// `readImage` without the targets check, for a caller that already holds them.
+    /// `readImage` without the targets check, for a caller that already holds
+    /// them and has checked them itself — never a session-facing read on its own.
     public static func readImageUnchecked() -> ClipboardRead<Data> {
         var sawEmpty = false
         for tool in readImageTools {
@@ -234,26 +240,31 @@ public enum LinuxClipboard {
     /// `readTextAsync` is; a concealed copy is nothing, as above.
     public static func readContentAsync(_ answer: @escaping @Sendable (ClipboardContent) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            if let before = targets() {
-                if isConcealed(before) { answer(.none); return }
-                // Read, then recheck the offer (see `recheck`): what changed
-                // under the read is not handed over.
-                if before.contains("image/png") {
-                    if case let .value(image) = recheck(readImageUnchecked(), before: before,
-                                                         after: targets()) {
-                        answer(.image(image)); return
-                    }
-                }
-                if case let .value(text) = recheck(readTextUnchecked(), before: before,
-                                                    after: targets()) {
-                    answer(.text(text)); return
-                }
-                answer(.none); return
-            }
-            if case let .value(image) = readImageUnchecked() { answer(.image(image)); return }
-            if case let .value(text) = readTextUnchecked() { answer(.text(text)); return }
-            answer(.none)
+            answer(contentForSession(before: targets(), targetsAfter: { targets() },
+                                     readImage: { readImageUnchecked() },
+                                     readText: { readTextUnchecked() }))
         }
+    }
+
+    /// What a session is handed for one offer: nothing where the offer is
+    /// unknown (nil — the concealed check couldn't be made, so the unchecked
+    /// reads are not even run) or concealed; else the image where one is
+    /// offered, else the text, each rechecked against the offer after it.
+    static func contentForSession(before: [String]?,
+                                  targetsAfter: () -> [String]?,
+                                  readImage: () -> ClipboardRead<Data>,
+                                  readText: () -> ClipboardRead<String>) -> ClipboardContent {
+        guard let before, !isConcealed(before) else { return .none }
+        // Read, then recheck the offer (see `recheck`): what changed under
+        // the read is not handed over.
+        if before.contains("image/png"),
+           case let .value(image) = recheck(readImage(), before: before, after: targetsAfter()) {
+            return .image(image)
+        }
+        if case let .value(text) = recheck(readText(), before: before, after: targetsAfter()) {
+            return .text(text)
+        }
+        return .none
     }
 
     // MARK: Running a tool

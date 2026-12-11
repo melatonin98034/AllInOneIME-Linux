@@ -41,6 +41,9 @@ import Glibc
 ///   allinoneime-config update-check     the signed manifest's newest version against this build's
 ///   allinoneime-config report-issue [title…]   the new-issue address, diagnostics in it
 ///   allinoneime-config pack [list|install <id>]   the language packs (the Chinese one carries Quick)
+///   … and the input fields' commands (inputFields.swift): chinese-characters, fuzzy-pinyin,
+///   output-languages, candidate-layout, use-selection, action-key, aws-profile,
+///   removed-candidate-restore, english-word-add, english-word-remove, notion-resolve.
 Platform.current = .linux
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -369,6 +372,42 @@ case "userdict-add":
     userdictAdd(Array(arguments.dropFirst()))
 case "userdict-remove":
     userdictRemove(Array(arguments.dropFirst()))
+case "chinese-characters":
+    guard arguments.count == 2 else { fail("usage: chinese-characters <simplified | taiwan | hongkong | system>") }
+    chineseCharactersCommand(arguments[1])
+case "fuzzy-pinyin":
+    guard arguments.count == 2 else { fail("usage: fuzzy-pinyin <z-zh,c-ch,…> (comma-separated, empty for none)") }
+    fuzzyPinyinCommand(arguments[1])
+case "output-languages":
+    guard arguments.count == 2 else { fail("usage: output-languages <en,zh,…> (comma-separated, in order)") }
+    outputLanguagesCommand(arguments[1])
+case "candidate-layout":
+    guard arguments.count == 2 else { fail("usage: candidate-layout <horizontal | vertical>") }
+    candidateLayoutCommand(arguments[1])
+case "use-selection":
+    guard arguments.count == 2 else { fail("usage: use-selection on | off") }
+    useSelectionCommand(arguments[1])
+case "action-key":
+    guard arguments.count == 2 else { fail("usage: action-key <enter | optionTap | optionSpace | space>") }
+    actionKeyCommand(arguments[1])
+case "aws-profile":
+    guard arguments.count == 2 else { fail("usage: aws-profile <profile name in ~/.aws>") }
+    awsProfileCommand(arguments[1])
+case "removed-candidate-restore":
+    guard arguments.count == 2 else { fail("usage: removed-candidate-restore <candidate text>") }
+    removedCandidateRestoreCommand(arguments[1])
+case "english-word-add":
+    guard arguments.count >= 2 else { fail("usage: english-word-add <word[, word…]> | - < words on stdin") }
+    // The window sends the words on stdin, as redaction-words does: a word pasted by
+    // mistake that looks like a key is refused by the add, and never sat in argv.
+    englishWordAddCommand(arguments[1] == "-" && arguments.count == 2
+        ? readStdin() : arguments.dropFirst().joined(separator: " "))
+case "english-word-remove":
+    guard arguments.count == 2 else { fail("usage: english-word-remove <word>") }
+    englishWordRemoveCommand(arguments[1])
+case "notion-resolve":
+    guard arguments.count == 2 else { fail("usage: notion-resolve <Notion page or database link>") }
+    notionResolveCommand(arguments[1])
 default:
-    fail("unknown command \"\(command)\" — show | dump | week | provider | backend | model | base-url | model-for | base-url-for | trigger | key | key-for | default-input | languages | clipboard-history | clipboard-history-limit | command-set | command-delete | refused-delete | voice | voice-limit | rewrite-styles | improve-translates | redaction | redaction-detector | redaction-words | learn-english | install-id | remember-questions | agent-kind | agent-command | claude-background | agent-page-context | notes-destination | notes-folder | notion-token | extension-enabled | extension-folder-add | extension-folder-remove | suggestions | suggestions-insert | type-out | type-out-rate | type-out-varies | type-out-mistakes | check-updates | notify-updates | app-profile | remind-fire | reminder-daemon | ui-language | test-connection | update-check | report-issue | pack | scheme | rime-sync | userdict | userdict-add | userdict-remove")
+    fail("unknown command \"\(command)\" — show | dump | week | provider | backend | model | base-url | model-for | base-url-for | trigger | key | key-for | default-input | languages | clipboard-history | clipboard-history-limit | command-set | command-delete | refused-delete | voice | voice-limit | rewrite-styles | improve-translates | redaction | redaction-detector | redaction-words | learn-english | install-id | remember-questions | agent-kind | agent-command | claude-background | agent-page-context | notes-destination | notes-folder | notion-token | extension-enabled | extension-folder-add | extension-folder-remove | suggestions | suggestions-insert | type-out | type-out-rate | type-out-varies | type-out-mistakes | check-updates | notify-updates | app-profile | remind-fire | reminder-daemon | ui-language | test-connection | update-check | report-issue | pack | scheme | rime-sync | userdict | userdict-add | userdict-remove | chinese-characters | fuzzy-pinyin | output-languages | candidate-layout | use-selection | action-key | aws-profile | removed-candidate-restore | english-word-add | english-word-remove | notion-resolve")
 }

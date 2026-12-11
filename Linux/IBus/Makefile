@@ -36,7 +36,7 @@ PRODUCTS   := ../.build/out/Products/$(shell echo $(CONFIG) | sed 's/debug/Debug
 # pkg-config is a hard dependency of the build: a missing .pc must stop the build here, not produce
 # empty flags and a confusing compile/link failure (or worse, a link against whatever was found).
 ifneq ($(MAKECMDGOALS),clean)
-PKG_CHECK := $(shell for p in ibus-1.0 rime libsecret-1; do pkg-config --exists $$p 2>/dev/null || echo $$p; done)
+PKG_CHECK := $(shell for p in ibus-1.0 rime libsecret-1 gio-2.0; do pkg-config --exists $$p 2>/dev/null || echo $$p; done)
 ifneq ($(PKG_CHECK),)
 $(error pkg-config cannot find: $(PKG_CHECK) — install the -dev packages / point PKG_CONFIG_PATH at librime's rime.pc)
 endif
@@ -45,6 +45,7 @@ IBUS_FLAGS := $(shell pkg-config --cflags ibus-1.0)
 IBUS_LIBS  := $(shell pkg-config --libs ibus-1.0)
 RIME_LIBS  := $(shell pkg-config --libs rime)
 SECRET_LIBS := $(shell pkg-config --libs libsecret-1)
+GIO_LIBS := $(shell pkg-config --libs gio-2.0)
 RIME_BUILD_DIR ?= $(HOME)/workspace/rime-build
 RIME_ICE_DIR   ?= $(RIME_BUILD_DIR)/rime-ice
 RIME_QUICK_DIR ?= $(RIME_BUILD_DIR)/rime-quick
@@ -66,7 +67,7 @@ REQUIRE_VOICE ?= 0
 # folder must not silently join the engine, and a new target must be added here on purpose — the link
 # fails loudly until it is).
 OBJECTS := AllInOneIMECore.o AllInOneIMELinux.o AllInOneIMEQuickJS.o AllInOneIMEScriptEngine.o \
-           AllInOneIMEText.o CCryptoBoringSSL.o CQuickJS.o CSecretService.o CXKCP.o CXKCPShims.o \
+           AllInOneIMEText.o CCryptoBoringSSL.o CNotify.o CQuickJS.o CSecretService.o CXKCP.o CXKCPShims.o \
            Crypto.o CryptoBoringWrapper.o
 
 .PHONY: all swift test clean install
@@ -87,7 +88,7 @@ $(BUILD)/engine.o: engine.c aioime_bridge.h | swift $(BUILD)
 # target's real inputs (a Swift-only change relinks the engine), and make cannot name them before they exist.
 $(BUILD)/allinoneime-ibus: $(BUILD)/main.o $(BUILD)/engine.o swift
 	$(SWIFTC) $(LDFLAGS) $(BUILD)/main.o $(BUILD)/engine.o $(addprefix $(PRODUCTS)/,$(OBJECTS)) \
-		$(IBUS_LIBS) $(RIME_LIBS) $(SECRET_LIBS) -lX11 -Xlinker -lstdc++ -o $@
+		$(IBUS_LIBS) $(RIME_LIBS) $(SECRET_LIBS) $(GIO_LIBS) -lX11 -Xlinker -lstdc++ -o $@
 	rm -rf $(BUILD)/AllInOneIME-Core_AllInOneIMECore.bundle
 	cp -rL $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle $(BUILD)/
 	chmod -R u=rwX,go=rX $(BUILD)/AllInOneIME-Core_AllInOneIMECore.bundle

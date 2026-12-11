@@ -284,13 +284,17 @@ static void cb_preedit(void *userdata, const char *text, int32_t cursor, int32_t
 }
 
 static void cb_candidates(void *userdata, const char *const *texts, const char *const *comments, int32_t count,
-                          int32_t highlighted, int32_t visible) {
+                          int32_t highlighted, int32_t visible, int32_t horizontal) {
     AioimeEngine *engine = AIOIME_ENGINE(userdata);
     (void)comments; /* IBus candidates are one text; the bridge's comments have nowhere to go in the panel */
     if (aioime_disposing(engine) || !engine->table)
         return; /* the engine is being taken down: no panel is left to update */
     if (count < 0 || (count > 0 && !texts))
         count = 0;
+    /* The orientation is the panel's decision each update (horizontal: the engine's candidates in a
+     * row; vertical: every other list), not this engine's to fix at birth. */
+    ibus_lookup_table_set_orientation(engine->table,
+                                      horizontal ? IBUS_ORIENTATION_HORIZONTAL : IBUS_ORIENTATION_VERTICAL);
     ibus_lookup_table_clear(engine->table);
     for (int32_t index = 0; index < count; index++)
         /* A NULL row is a copy that failed on the Swift side (`strdup`): an empty row, never a

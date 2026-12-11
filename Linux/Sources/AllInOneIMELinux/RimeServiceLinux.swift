@@ -448,9 +448,16 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
             }
         }
         do {
-            let outcome = try PinyinScheme.applySchemaList(.full, userDir: folder, sharedData: LinuxPaths.rimeSharedDir)
-            if outcome == .userFile {
-                RimeServiceLinux.shared.log("the schemas deployed are the user's own default.custom.yaml's: full pinyin types only if it lists it")
+            // The settings' own scheme, not full pinyin forced: forcing `.full` here rewrote an
+            // app-owned `[rime_ice, quick5]` list back to rime_ice alone at every cold start, so the
+            // first deployment compiled no Quick and the field's first selection failed (and stayed
+            // failed) while the focus follow redeployed. A config that doesn't parse keeps full
+            // pinyin, as the follow leaves the patch alone then.
+            let scheme = (try? Config.load())?.typedPinyin ?? .full
+            let applied = try LinuxRimeFollow.applySchemaList(
+                scheme, userDir: folder, shared: LinuxPaths.rimeSharedDir)
+            if applied.outcome == .userFile {
+                RimeServiceLinux.shared.log("the schemas deployed are the user's own default.custom.yaml's: the settings' scheme types only if it lists it")
             }
         } catch {
             RimeServiceLinux.shared.log("the schema list couldn't be written: \(error.localizedDescription)")

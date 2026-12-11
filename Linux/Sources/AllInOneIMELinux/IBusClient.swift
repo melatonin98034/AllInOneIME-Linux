@@ -14,9 +14,11 @@ public protocol IBusClient: AnyObject {
     /// text underlined; not visible: the preedit goes.
     func updatePreedit(_ text: String, cursor: Int, visible: Bool)
     /// The candidate table (`ibus_engine_update_lookup_table`): the rows in order, `highlighted` the row chosen;
-    /// not visible: the table goes. A click on a row comes back as the bridge's `candidateClicked` with the row's
-    /// index here.
-    func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool)
+    /// not visible: the table goes. `horizontal` is the panel's own decision (`PanelModel.horizontal`: the
+    /// engine's candidates side by side where `Config.candidateLayout` says so, every other list in a column),
+    /// handed to the lookup table's orientation as it is. A click on a row comes back as the bridge's
+    /// `candidateClicked` with the row's index here.
+    func updateCandidates(_ rows: [(text: String, comment: String)], highlighted: Int?, visible: Bool, horizontal: Bool)
     /// The line under the field IBus shows beside the preedit (`ibus_engine_update_auxiliary_text`): a notice;
     /// not visible: it goes.
     func updateAuxiliary(_ text: String, visible: Bool)

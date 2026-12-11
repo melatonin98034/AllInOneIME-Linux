@@ -48,7 +48,7 @@ import Testing
 
         let agentFile = folder.appendingPathComponent("agent-watch.json")
         try corrupt.write(to: agentFile)
-        let agent = LinuxAgentMonitor(file: agentFile, notify: { _, _ in }, moveAside: refuseMove)
+        let agent = LinuxAgentMonitor(file: agentFile, notify: { _ in }, moveAside: refuseMove)
         agent.track(id: "abc", prompt: "hi")
         #expect(try Data(contentsOf: agentFile) == corrupt)
 
@@ -348,12 +348,13 @@ import Testing
         #expect(mkfifo(fifo.path, 0o600) == 0)
         #expect(!LinuxPackRimeData.sameContent(a, fifo))
         // The digest stamps the FIFO without reading (or hanging on) it, and a
-        // symlink by its attributes, not its target's contents.
+        // symlink by its destination and its target's attributes, not by
+        // hashing the target's contents (batch 8).
         let link = folder.appendingPathComponent("link.txt")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: a)
         let digest = LinuxRimeFollow.folderDigest(folder)
         #expect(digest.contains("fifo=unreadable"))
-        #expect(digest.contains("link.txt=unreadable"))
+        #expect(digest.contains("link.txt=link:"))
         #expect(digest.contains("a.txt=4:"))
     }
 }

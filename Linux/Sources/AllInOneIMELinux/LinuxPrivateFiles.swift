@@ -14,6 +14,20 @@ public enum LinuxPrivateFiles {
     /// move failed — the caller then must not overwrite the original.
     @discardableResult
     static func moveAsideCorrupt(_ file: URL) -> URL? {
+        // Only a regular file or a symlink is moved: a FIFO or device standing
+        // at the store's name must not be opened (that blocks) or unlinked
+        // out from under whoever put it there — it is left whole, and the
+        // caller must not overwrite it.
+        var standing = stat()
+        guard lstat(file.path, &standing) == 0 else {
+            if errno != ENOENT && errno != ENOTDIR { noteLeftAlone(file) }
+            return nil
+        }
+        let kind = standing.st_mode & S_IFMT
+        guard kind == S_IFREG || kind == S_IFLNK else {
+            noteLeftAlone(file)
+            return nil
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMddHHmmss"
@@ -29,32 +43,84 @@ public enum LinuxPrivateFiles {
             // the caller must not overwrite it), and on Linux links a symlink
             // itself rather than its target.
             if link(file.path, aside.path) == 0 {
-                if unlink(file.path) != 0 {
-                    // Couldn't take the original away: undo the link rather
-                    // than report a move that didn't happen.
-                    unlink(aside.path)
-                    break
-                }
-                // Tighten only a regular file, through a no-follow descriptor:
-                // a symlink moved aside must not chmod whatever it points at.
-                let fd = open(aside.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-                if fd >= 0 {
-                    var info = stat()
-                    if fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG {
-                        fchmod(fd, 0o600)
-                    }
-                    close(fd)
-                }
-                FileHandle.standardError.write(Data(
-                    "allinoneime-linux: \(file.lastPathComponent) didn't parse; moved aside to \(aside.lastPathComponent)\n".utf8))
-                return aside
+                return finishMoveAside(file, aside: aside)
             }
             if errno == ENOENT { return nil }  // already gone: nothing to preserve
             if errno != EEXIST { break }
         }
-        FileHandle.standardError.write(Data(
-            "allinoneime-linux: \(file.lastPathComponent) didn't parse and couldn't be moved aside; leaving it alone\n".utf8))
+        noteLeftAlone(file)
         return nil
+    }
+
+    /// The second half of the move, once `aside` links the same inode: the
+    /// original name is unlinked only where it still names that inode — a
+    /// file put there since the link is a new file, not the corrupt one, and
+    /// deleting it would destroy what replaced it. The aside copy is kept
+    /// either way where the name was replaced (the corrupt bytes stay
+    /// preserved) and nil is answered, so the caller won't save over the new
+    /// file. A kind swapped in between the first look and the link (a FIFO,
+    /// say) undoes the link instead: nothing is moved.
+    private static func finishMoveAside(_ file: URL, aside: URL) -> URL? {
+        var asideInfo = stat()
+        let asideKind = lstat(aside.path, &asideInfo) == 0 ? asideInfo.st_mode & S_IFMT : 0
+        guard asideKind == S_IFREG || asideKind == S_IFLNK else {
+            unlink(aside.path)
+            noteLeftAlone(file)
+            return nil
+        }
+        var now = stat()
+        if lstat(file.path, &now) != 0 {
+            guard errno == ENOENT else {
+                unlink(aside.path)
+                noteLeftAlone(file)
+                return nil
+            }
+            // Already gone: the aside link is the preserved copy, the move
+            // has in effect happened.
+            tightenAside(aside)
+            noteMovedAside(file, aside: aside)
+            return aside
+        }
+        guard now.st_ino == asideInfo.st_ino, now.st_dev == asideInfo.st_dev else {
+            noteLeftAlone(file)
+            return nil
+        }
+        if unlink(file.path) != 0 {
+            // Couldn't take the original away: undo the link rather than
+            // report a move that didn't happen.
+            unlink(aside.path)
+            noteLeftAlone(file)
+            return nil
+        }
+        tightenAside(aside)
+        noteMovedAside(file, aside: aside)
+        return aside
+    }
+
+    /// The moved file tightened to 0600, a regular file only, through a
+    /// no-follow, non-blocking descriptor: a symlink moved aside must not
+    /// chmod whatever it points at, and nothing here may block on a FIFO
+    /// swapped in under the aside name.
+    private static func tightenAside(_ aside: URL) {
+        let fd = open(aside.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        if fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG {
+            fchmod(fd, 0o600)
+        }
+    }
+
+    private static func noteMovedAside(_ file: URL, aside: URL) {
+        let note = "allinoneime-linux: \(file.lastPathComponent) didn't parse; "
+            + "moved aside to \(aside.lastPathComponent)\n"
+        FileHandle.standardError.write(Data(note.utf8))
+    }
+
+    private static func noteLeftAlone(_ file: URL) {
+        let note = "allinoneime-linux: \(file.lastPathComponent) didn't parse and couldn't be "
+            + "moved aside; leaving it alone\n"
+        FileHandle.standardError.write(Data(note.utf8))
     }
 
     /// A store file as read: no file, its bytes, or a file that is there but
@@ -210,22 +276,49 @@ public enum LinuxPrivateFiles {
                   info.st_size <= limit else { close(fd); return nil }
             return (fd, Int64(info.st_size))
         }
-        guard let left = opened(a), let right = opened(b) else { return false }
-        defer { close(left.fd); close(right.fd) }
+        // Each descriptor is closed on every path out: opened together in one
+        // guard, a second failure would leak the first.
+        guard let left = opened(a) else { return false }
+        defer { close(left.fd) }
+        guard let right = opened(b) else { return false }
+        defer { close(right.fd) }
         guard left.size == right.size else { return false }
         var leftBuffer = [UInt8](repeating: 0, count: 64 * 1024)
         var rightBuffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let leftCount = leftBuffer.withUnsafeMutableBytes { read(left.fd, $0.baseAddress, $0.count) }
-            let rightCount = rightBuffer.withUnsafeMutableBytes { read(right.fd, $0.baseAddress, $0.count) }
-            if leftCount < 0 || rightCount < 0 {
-                if errno == EINTR { continue }
-                return false
-            }
+        var remaining = left.size
+        while remaining > 0 {
+            let wanted = Int(min(Int64(leftBuffer.count), remaining))
+            // Each side is filled whole (or to its end) before comparing: a
+            // short read on one side is not a difference, and an EINTR on
+            // one side must not leave the other a chunk ahead.
+            guard let leftCount = readFully(left.fd, into: &leftBuffer, wanted: wanted),
+                  let rightCount = readFully(right.fd, into: &rightBuffer, wanted: wanted)
+            else { return false }
             if leftCount != rightCount { return false }
             if leftCount == 0 { return true }
             if leftBuffer[..<leftCount] != rightBuffer[..<rightCount] { return false }
+            remaining -= Int64(leftCount)
         }
+        return true
+    }
+
+    /// Up to `wanted` bytes read into `buffer`, looping over short reads and
+    /// EINTR until the buffer's share is full or the file ends; nil on a real
+    /// read error. The count is short only at the file's end.
+    private static func readFully(_ fd: Int32, into buffer: inout [UInt8], wanted: Int) -> Int? {
+        var filled = 0
+        while filled < wanted {
+            let count = buffer.withUnsafeMutableBytes {
+                read(fd, $0.baseAddress?.advanced(by: filled), wanted - filled)
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if count == 0 { break }
+            filled += count
+        }
+        return filled
     }
 
     /// Stale private temp files of ours (`prefix`-…`suffix`) in `directory`,

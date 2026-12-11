@@ -41,7 +41,7 @@ def tr(zh, en):
 
 
 FLAG = os.path.join(
-    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
     "allinoneime", "firstrun-done")
 
 

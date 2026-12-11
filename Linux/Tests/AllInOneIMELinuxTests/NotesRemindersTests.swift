@@ -110,11 +110,13 @@ import Testing
     @Test func addingAReminderStoresItAndAnnouncesIt() {
         let file = tempFolder("reminders-add").appendingPathComponent("reminders.json")
         let store = LinuxReminderStore(file: file)
-        let box = LockedBox<[(String, String)]>([])
+        let box = LockedBox<[LinuxDesktopNotification.Content]>([])
         LinuxReminders.add(draft("Call Alex", due: Date(timeIntervalSince1970: 1_700_000_000)), to: store,
-                           notify: { title, body in box.withLock { $0.append((title, body)) } })
+                           notify: { content in box.withLock { $0.append(content) } })
         #expect(store.all().map(\.title) == ["Call Alex"])
-        // The notification is generic: the reminder's own text never travels in notify-send's argv.
-        #expect(box.withLock { $0 }.map(\.1) == [tr("提醒已保存", "Reminder saved")])
+        // The saved announcement is generic either way it is sent; the reminder's own words
+        // are for when it falls due.
+        #expect(box.withLock { $0 } == [.init(title: "AllInOneIME",
+                                              body: tr("提醒已保存", "Reminder saved"))])
     }
 }
