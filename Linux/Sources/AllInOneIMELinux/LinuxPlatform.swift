@@ -132,17 +132,28 @@ public enum LinuxOpen {
         if item.hasSuffix(".desktop") {
             guard isLaunchableDesktop(item) else {
                 log("refused to launch a .desktop file outside the applications folders; showing its folder")
-                return run("/usr/bin/xdg-open", [xdgOpenArgument((item as NSString).deletingLastPathComponent)])
+                return run(toolPath("xdg-open"), [xdgOpenArgument((item as NSString).deletingLastPathComponent)])
             }
             // `--`: a path starting with `-` is the file, never an option of gio's.
-            return run("/usr/bin/gio", ["launch", "--", item])
+            return run(toolPath("gio"), ["launch", "--", item])
         }
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: item, isDirectory: &isDirectory), !isDirectory.boolValue,
            FileManager.default.isExecutableFile(atPath: item) {
-            return run("/usr/bin/xdg-open", [xdgOpenArgument((item as NSString).deletingLastPathComponent)])
+            return run(toolPath("xdg-open"), [xdgOpenArgument((item as NSString).deletingLastPathComponent)])
         }
-        return run("/usr/bin/xdg-open", [xdgOpenArgument(item)])
+        return run(toolPath("xdg-open"), [xdgOpenArgument(item)])
+    }
+
+    /// A desktop tool's path, resolved on the login shell's PATH as notify-send and
+    /// systemctl already are (`CommandRunner.resolve`) — a from-source install may
+    /// keep xdg-utils/glib in /usr/local/bin, where a hard-coded /usr/bin misses
+    /// them — with the packaged route's /usr/bin as the fallback where PATH names
+    /// nothing. The name itself where neither has it: `run` then says unavailable.
+    static func toolPath(_ name: String, path: String = LinuxShellEnvironment.path) -> String {
+        if let resolved = CommandRunner.resolve(name, path: path) { return resolved.path }
+        let packaged = "/usr/bin/" + name
+        return FileManager.default.isExecutableFile(atPath: packaged) ? packaged : name
     }
 
     private static func run(_ tool: String, _ arguments: [String]) -> Bool {

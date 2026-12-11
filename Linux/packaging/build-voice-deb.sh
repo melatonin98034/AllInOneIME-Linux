@@ -11,7 +11,13 @@
 #
 # Inputs it expects (the acceptance environment's, each overridable):
 #   WHISPER_BUILD  the whisper.cpp build tree (~/workspace/whisper-build)
-#   WHISPER_CLI    the built whisper-cli binary ($WHISPER_BUILD/src/build/bin/whisper-cli)
+#   WHISPER_CLI    the built whisper-cli binary
+#                  ($WHISPER_BUILD/src/build-portable/bin/whisper-cli — the portable build:
+#                  cmake -B build-portable -DGGML_NATIVE=OFF -DGGML_AVX512=OFF
+#                  -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF
+#                  -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF -DGGML_AMX_BF16=OFF
+#                  -DBUILD_SHARED_LIBS=OFF; a -march=native build carries AVX-512 and
+#                  SIGILLs on CPUs without it, so the checks below refuse one)
 #   WHISPER_MODEL  the small model file ($WHISPER_BUILD/ggml-small.bin)
 #   WHISPER_MODEL_SHA256  the model's expected SHA-256 (pinned below; override only for a model
 #                  rebuilt on purpose — the size check alone once let any 400–600 MB file ship)
@@ -22,7 +28,7 @@ set -o pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LINUX="$(cd "$DIR/.." && pwd)"
 WHISPER_BUILD="${WHISPER_BUILD:-$HOME/workspace/whisper-build}"
-WHISPER_CLI="${WHISPER_CLI:-$WHISPER_BUILD/src/build/bin/whisper-cli}"
+WHISPER_CLI="${WHISPER_CLI:-$WHISPER_BUILD/src/build-portable/bin/whisper-cli}"
 WHISPER_MODEL="${WHISPER_MODEL:-$WHISPER_BUILD/ggml-small.bin}"
 # ggml-small.bin as whisper.cpp distributes it (the acceptance machine's copy, hashed 2026-12-10).
 WHISPER_MODEL_SHA256="${WHISPER_MODEL_SHA256:-1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b}"
@@ -80,6 +86,32 @@ if grep -q 'not found' "$LDD_OUT"; then
     echo "error: unresolved libraries in the staged whisper-cli" >&2
     exit 1
 fi
+# Portability, checked not assumed (a default whisper.cpp build is -march=native and may carry a
+# RUNPATH into the build tree; both pass ldd on the build machine and break elsewhere):
+# 1. no RUNPATH/RPATH pointing into a home or build directory;
+# 2. DT_NEEDED only the system libraries the Depends line names;
+# 3. no AVX-512 instructions (%zmm registers / EVEX-only mnemonics in the disassembly) — the
+#    binary must run on CPUs without AVX-512 instead of dying with SIGILL.
+if readelf -d "$VOICEDIR/whisper-cli" | grep -iE 'rpath|runpath' | grep -qE "$HOME|whisper-build|/home/"; then
+    readelf -d "$VOICEDIR/whisper-cli" | grep -iE 'rpath|runpath' >&2
+    echo "error: whisper-cli carries a build-machine RUNPATH; rebuild with BUILD_SHARED_LIBS=OFF" >&2
+    exit 1
+fi
+needed="$(readelf -d "$VOICEDIR/whisper-cli" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')"
+for lib in $needed; do
+    case "$lib" in
+        libc.so.6|libstdc++.so.6|libgomp.so.1|libm.so.6|libgcc_s.so.1|libpthread.so.0|libdl.so.2) ;;
+        *) echo "error: whisper-cli needs $lib, which the package Depends does not name" >&2; exit 1 ;;
+    esac
+done
+if objdump -d "$VOICEDIR/whisper-cli" | grep -qE '%zmm|%k[0-7][,)]'; then
+    echo "error: whisper-cli contains AVX-512 instructions (a -march=native build);" >&2
+    echo "rebuild portable: cmake -B build-portable -DGGML_NATIVE=OFF -DGGML_AVX512=OFF" >&2
+    echo "  -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF" >&2
+    echo "  -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF -DGGML_AMX_BF16=OFF -DBUILD_SHARED_LIBS=OFF" >&2
+    exit 1
+fi
+echo "whisper-cli portability ok: no build RUNPATH, DT_NEEDED within Depends, no AVX-512"
 # The small model is ~488 MB; anything far outside 400–600 MB is the wrong file (e.g. ggml-base.bin).
 # (The hash above is the real check; this catches a mis-pinned hash for a wrong-sized file early.)
 model_bytes="$(stat -c %s "$VOICEDIR/ggml-small.bin")"

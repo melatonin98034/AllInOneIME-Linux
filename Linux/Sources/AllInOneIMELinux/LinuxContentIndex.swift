@@ -30,8 +30,11 @@ final class LinuxContentIndex: @unchecked Sendable {
         "rs", "go", "java", "rb", "php", "sql", "ini", "conf", "cfg", "plist",
     ]
     static let maxFileBytes = 256 * 1024
-    static let maxFiles = 20_000
-    static let maxTotalBytes = 128 * 1024 * 1024
+    static let maxFiles = 5_000
+    /// The whole index's text, resident in the engine process for its life (about double
+    /// while a rebuild's fresh copy stands beside the old): kept small enough that an
+    /// input method holding it is not a memory story of its own.
+    static let maxTotalBytes = 32 * 1024 * 1024
 
     /// Path → its text, folded once at build time (a query then folds only its keywords). Built
     /// into a fresh dictionary and swapped in under the lock; a query copies the reference under

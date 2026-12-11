@@ -71,7 +71,7 @@ import Testing
         #expect(bridge.session.composer.selection == nil)
     }
 
-    @Test func resetDropsTheTellingUntilTheClientTellsItAnew() {
+    @Test func resetKeepsTheSameFieldsTelling() {
         let client = RecordingIBusClient()
         client.setField("hello world", cursor: 11, anchor: 6)
         let bridge = makeBridge(client: client)
@@ -79,11 +79,12 @@ import Testing
         bridge.focusIn()
         bridge.surroundingTextChanged(client.surrounding)
         bridge.reset()
-        // The C side tells the set content type again after a reset; the surrounding text is the
-        // client's to tell anew, and until it does nothing is read.
+        // PR #1 [5/6]: a reset in the same focused field keeps its telling — IBus only
+        // re-sends surrounding text/content type when they change, so dropping them here
+        // lost the selection until the next edit. The selection is still read.
         bridge.contentTypeChanged(purpose: 0)
         type(bridge, "@")
-        #expect(bridge.session.composer.selection == nil)
+        #expect(bridge.session.composer.selection?.text == "world")
     }
 
     @Test func anAfterKeyCommitDoesNotLandInTheNextField() {

@@ -109,6 +109,11 @@ public final class LinuxClipboardRecorder: @unchecked Sendable {
             if !store.isEmpty { store.clear() }
             return
         }
+        // No focus-safe way to read (GNOME without XWayland tools: `wl-paste`
+        // would take keyboard focus several times a second — the tool choice
+        // in `LinuxClipboard` already withholds it): don't spawn anything at
+        // all this look. The state already says unavailable.
+        guard canRead() else { return }
         let offered = targets()
         guard let offered else {
             // No tool can list the offer (xsel alone): a concealed copy cannot

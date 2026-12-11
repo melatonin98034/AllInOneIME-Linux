@@ -6,6 +6,8 @@
 #   dir        a directory tree the install owns whole (removed recursively)
 #   purge-dir  removed only with PURGE_VOICE=1 (the from-source voice assets; the allinoneime-voice
 #              package's /usr/share/allinoneime/voice is never listed here and never touched)
+#   empty-dir  a parent folder the install created for its own tree: removed only where it is
+#              empty by then (rmdir), so a tree another package still owns keeps its parent
 #
 # The .deb carries the same paths except the purge-dir (voice is its own package) plus its carried
 # runtime under /usr/lib/allinoneime and its docs under /usr/share/doc/allinoneime, which dpkg owns.
@@ -19,3 +21,5 @@ file /usr/share/applications/allinoneime-settings.desktop
 file /etc/xdg/autostart/allinoneime-reminders.desktop
 dir /usr/share/allinoneime/rime
 purge-dir /usr/local/share/allinoneime/voice
+empty-dir /usr/share/allinoneime
+empty-dir /usr/local/share/allinoneime

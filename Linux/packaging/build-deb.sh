@@ -149,6 +149,32 @@ install -m 644 "$RIME_BUILD_DIR/librime/plugins/lua/LICENSE" "$DOCDIR/licenses/l
 install -m 644 "$RIME_BUILD_DIR/librime/plugins/octagram/LICENSE" "$DOCDIR/licenses/librime-octagram-LICENSE"
 install -m 644 "$RIME_BUILD_DIR/librime/plugins/predict/LICENSE" "$DOCDIR/licenses/librime-predict-LICENSE"
 install -m 644 "$SWIFT_LICENSE" "$DOCDIR/licenses/swift-LICENSE.txt"
+# The product's own license, and the third-party code compiled into allinoneime-ibus and
+# allinoneime-config themselves (no library file of its own to carry a notice): QuickJS, the core's
+# script engine, and swift-crypto with the BoringSSL and XKCP sources it bundles. Apache-2.0 asks for
+# swift-crypto's NOTICE to travel with the binary.
+install -m 644 "$LINUX/../Core/LICENSE" "$DOCDIR/licenses/AllInOneIME-LICENSE"
+install -m 644 "$LINUX/../Core/Sources/CQuickJS/LICENSE" "$DOCDIR/licenses/quickjs-LICENSE"
+CRYPTO_CHECKOUT="$LINUX/.build/checkouts/swift-crypto"
+install -m 644 "$CRYPTO_CHECKOUT/LICENSE.txt" "$DOCDIR/licenses/swift-crypto-LICENSE.txt"
+install -m 644 "$CRYPTO_CHECKOUT/NOTICE.txt" "$DOCDIR/licenses/swift-crypto-NOTICE.txt"
+for bundled in CCryptoBoringSSL CXKCP; do
+    found=0
+    for f in "$CRYPTO_CHECKOUT/Sources/$bundled"/LICENSE* "$CRYPTO_CHECKOUT/Sources/$bundled"/COPYING*; do
+        [ -f "$f" ] || continue
+        install -m 644 "$f" "$DOCDIR/licenses/swift-crypto-$bundled-$(basename "$f")"
+        found=1
+    done
+    [ "$found" = 1 ] || echo "warning: no license file in swift-crypto's Sources/$bundled; its notice is swift-crypto's NOTICE.txt only" >&2
+done
+# ICU, inside the Swift runtime's lib_FoundationICU: the toolchain's own copy of its license, where
+# the toolchain carries one.
+ICU_LICENSE="$(find "$(dirname "$SWIFT")/../share" -iname 'LICENSE*' -ipath '*icu*' -print -quit 2>/dev/null || true)"
+if [ -n "$ICU_LICENSE" ]; then
+    install -m 644 "$ICU_LICENSE" "$DOCDIR/licenses/icu-LICENSE"
+else
+    echo "warning: no ICU license found in the Swift toolchain; lib_FoundationICU ships without its own notice" >&2
+fi
 cat > "$DOCDIR/copyright" <<'COPYRIGHT'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: AllInOneIME
@@ -156,22 +182,34 @@ Source: https://github.com/MicroZ-LLC/AllInOneIME
 
 Files: *
 Copyright: 2026 MicroZ LLC
-License: FSL-1.1-ALv2
+License: FSL-1.1-ALv2 (see licenses/AllInOneIME-LICENSE)
 
 Files: usr/share/allinoneime/rime/*
 Copyright: the rime-ice, rime-quick, rime-cangjie and rime-essay projects
 License: GPL-3.0 / LGPL-3.0 (see licenses/rime-ice-LICENSE, licenses/rime-quick-LICENSE,
  licenses/rime-cangjie-LICENSE and licenses/rime-essay-LICENSE in this directory)
 
+Files: usr/libexec/allinoneime-ibus usr/libexec/allinoneime-config
+Copyright: 2026 MicroZ LLC; and the third-party code compiled into them:
+ QuickJS (Fabrice Bellard, Charlie Gordon, Ben Noordhuis, Saúl Ibarra Corretgé),
+ swift-crypto (Apple Inc. and the SwiftCrypto project authors), BoringSSL and XKCP (bundled by
+ swift-crypto)
+License: FSL-1.1-ALv2 (see licenses/AllInOneIME-LICENSE) for MicroZ LLC's code; MIT for QuickJS
+ (licenses/quickjs-LICENSE); Apache-2.0 for swift-crypto (licenses/swift-crypto-LICENSE.txt and
+ licenses/swift-crypto-NOTICE.txt); BoringSSL and XKCP under the licenses in
+ licenses/swift-crypto-CCryptoBoringSSL-* and licenses/swift-crypto-CXKCP-*
+
 Files: usr/lib/allinoneime/librime.so.1.16.1
-Copyright: RIME Developers
-License: BSD-3-Clause (see licenses/librime-LICENSE; its lua, octagram and predict plugins are
- linked in — licenses/librime-lua-LICENSE, licenses/librime-octagram-LICENSE,
- licenses/librime-predict-LICENSE)
+Copyright: RIME Developers, and the authors of the librime-lua, librime-octagram and
+ librime-predict plugins linked into it
+License: BSD-3-Clause for librime itself (licenses/librime-LICENSE); each plugin linked in under
+ its own license: licenses/librime-lua-LICENSE, licenses/librime-octagram-LICENSE,
+ licenses/librime-predict-LICENSE
 
 Files: usr/lib/allinoneime/swift/*
-Copyright: the Swift project contributors
-License: Apache-2.0 WITH Swift-exception (see licenses/swift-LICENSE.txt)
+Copyright: the Swift project contributors; ICU (in lib_FoundationICU) by Unicode, Inc. and others
+License: Apache-2.0 WITH Swift-exception (see licenses/swift-LICENSE.txt); ICU under the Unicode
+ license (licenses/icu-LICENSE where the toolchain provided it)
 COPYRIGHT
 
 echo "== control =="
@@ -183,7 +221,7 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Maintainer: MicroZ LLC <support@allinoneime.com>
-Depends: ibus, ibus-gtk3, libibus-1.0-5, libsecret-1-0, libsecret-tools, libglib2.0-0t64, libglib2.0-bin, libstdc++6, libx11-6, libgoogle-glog0v6t64, libyaml-cpp0.8, libleveldb1d, libmarisa0, libopencc1.1, liblua5.4-0, libsnappy1v5, libcurl4t64, python3-gi, gir1.2-gtk-3.0, alsa-utils, wl-clipboard, xdg-utils, xclip, libnotify-bin
+Depends: ibus, ibus-gtk3, libibus-1.0-5, libsecret-1-0, libsecret-tools, libglib2.0-0t64, libglib2.0-bin, libstdc++6, libx11-6, libxml2, libgoogle-glog0v6t64, libyaml-cpp0.8, libleveldb1d, libmarisa0, libopencc1.1, liblua5.4-0, libsnappy1v5, libcurl4t64, python3-gi, gir1.2-gtk-3.0, alsa-utils, wl-clipboard, xdg-utils, xclip, libnotify-bin
 Recommends: gnome-keyring, ibus-gtk4
 Description: AllInOneIME for Linux (IBus)
  An input method that puts AI inside every text field: press the user-defined
@@ -204,7 +242,7 @@ if [ "$1" = configure ]; then
     # Refresh the caches that name this package's files: IBus's component registry (so the engine
     # is selectable without a re-login where the daemon re-reads it) and the desktop database
     # (the settings window's menu entry). Best-effort: a machine without the tools still installs.
-    if command -v ibus >/dev/null 2>&1; then ibus write-cache >/dev/null 2>&1 || true; fi
+    if command -v ibus >/dev/null 2>&1; then ibus write-cache --system >/dev/null 2>&1 || true; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
     fi
@@ -218,7 +256,7 @@ cat > "$STAGE/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] || [ "$1" = purge ]; then
-    if command -v ibus >/dev/null 2>&1; then ibus write-cache >/dev/null 2>&1 || true; fi
+    if command -v ibus >/dev/null 2>&1; then ibus write-cache --system >/dev/null 2>&1 || true; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
     fi

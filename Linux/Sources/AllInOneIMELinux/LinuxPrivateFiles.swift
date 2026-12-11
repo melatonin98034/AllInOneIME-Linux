@@ -159,6 +159,21 @@ public enum LinuxPrivateFiles {
         return .data(data)
     }
 
+    /// This shell's own directory, made and kept 0700: created with the mode, and an
+    /// existing folder tightened to it — `createDirectory` alone leaves a folder an
+    /// earlier build (or whichever store ran first) made 0755 exactly as it was, its
+    /// file names listable by every local user. Only the leaf is tightened (the
+    /// parents are the session's own XDG folders), and only where it is a folder
+    /// itself: a symlink standing there is never followed to chmod its target.
+    static func ensurePrivateDirectory(_ directory: URL) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        fchmod(fd, 0o700)
+    }
+
     /// Where a short-lived private file goes: the session's runtime directory (0700, tmpfs,
     /// cleared at logout) when there is one, else the system temporary directory.
     static var privateDirectory: URL {

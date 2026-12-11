@@ -20,9 +20,12 @@ import Glibc
 ///                                           `@question` goes: the AI provider, or that CLI's own session
 ///                                           (the Mac's Settings → AI choice, `Config.ai`)
 ///   allinoneime-config model <id>           the current provider's model
-///   allinoneime-config base-url <url>       the current provider's base URL (an API-key provider's)
+///   allinoneime-config base-url <url>|-     the current provider's base URL (an API-key provider's);
+///                                           `-` reads it from standard input (the window's way:
+///                                           the path can carry a gateway token, and argv is
+///                                           readable by other local users in /proc)
 ///   allinoneime-config model-for <provider> <id>      that provider's model, whichever is current
-///   allinoneime-config base-url-for <provider> <url>  that provider's base URL
+///   allinoneime-config base-url-for <provider> <url>|-  that provider's base URL
 ///   allinoneime-config trigger <symbol>     the Magic Key (one of Config.commandTriggers)
 ///   allinoneime-config key set              reads the current provider's key from standard input, keeps it
 ///                                           in the Secret Service (the desktop's keyring)
@@ -88,8 +91,8 @@ case "model":
     guard arguments.count == 2 else { fail("usage: model <id> (empty clears it)") }
     setModel(arguments[1], for: load().provider)
 case "base-url":
-    guard arguments.count == 2 else { fail("usage: base-url <url> (empty clears it)") }
-    setBaseURL(arguments[1], for: load().provider)
+    guard arguments.count == 2 else { fail("usage: base-url <url> | - (empty clears it; - reads stdin)") }
+    setBaseURL(arguments[1] == "-" ? readStdin() : arguments[1], for: load().provider)
 case "model-for":
     guard arguments.count == 3, let provider = Provider(rawValue: arguments[1]) else {
         fail("usage: model-for <provider> <id> (empty clears it)")
@@ -97,9 +100,9 @@ case "model-for":
     setModel(arguments[2], for: provider)
 case "base-url-for":
     guard arguments.count == 3, let provider = Provider(rawValue: arguments[1]) else {
-        fail("usage: base-url-for <provider> <url> (empty clears it)")
+        fail("usage: base-url-for <provider> <url> | - (empty clears it; - reads stdin)")
     }
-    setBaseURL(arguments[2], for: provider)
+    setBaseURL(arguments[2] == "-" ? readStdin() : arguments[2], for: provider)
 case "trigger":
     guard arguments.count == 2 else { fail("usage: trigger <symbol>") }
     let symbol = arguments[1]
@@ -245,11 +248,20 @@ case "agent-kind":
     change { $0.agent = kind }
     print("@agent hands it to: \(kind.rawValue)")
 case "agent-command":
-    guard arguments.count == 2, let argv = CustomCommand.arguments(fromCommandLine: arguments[1]) else {
-        fail("usage: agent-command <command line> (a quote in it isn't closed, or it's empty)")
+    // `-` reads the command line from standard input (the window's way:
+    // a command line can carry a token, and argv is readable by other
+    // local users in /proc); the argument form stays for the terminal.
+    guard arguments.count == 2 else {
+        fail("usage: agent-command <command line> | - (a quote in it isn't closed, or it's empty)")
+    }
+    let line = arguments[1] == "-" ? readStdin() : arguments[1]
+    guard let argv = CustomCommand.arguments(fromCommandLine: line) else {
+        fail("usage: agent-command <command line> | - (a quote in it isn't closed, or it's empty)")
     }
     change { $0.agentCommand = argv }
-    print("custom agent command: \(arguments[1])")
+    // The stdin form's value is not echoed back: not printing it is the
+    // point of keeping it off argv.
+    print(arguments[1] == "-" ? "custom agent command: set" : "custom agent command: \(line)")
 case "claude-background":
     guard arguments.count == 2 else { fail("usage: claude-background on | off") }
     let on = onOff(arguments[1], "usage: claude-background on | off")

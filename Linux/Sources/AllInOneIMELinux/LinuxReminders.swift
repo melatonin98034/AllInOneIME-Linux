@@ -161,9 +161,7 @@ public final class LinuxReminderStore: @unchecked Sendable {
         }
         guard let data = try? JSONEncoder().encode(entries) else { return false }
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            LinuxPrivateFiles.ensurePrivateDirectory(file.deletingLastPathComponent())
             try Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
         } catch {
             FileHandle.standardError.write(Data(
@@ -179,6 +177,43 @@ public final class LinuxReminderStore: @unchecked Sendable {
     /// it couldn't be written — then nothing was kept, in memory or on disk. The whole
     /// read-modify-write holds the store's file lock, so the engine adding and the fire command
     /// marking in another process cannot interleave and drop each other's change.
+    /// How long a fired (or long-past date-only) reminder is kept before `pruned` takes it
+    /// out of the file: long enough that its record outlives any "did it fire?" question,
+    /// bounded so the file the watcher re-reads and hashes every few seconds cannot grow
+    /// for the life of the install.
+    static let retention: TimeInterval = 30 * 24 * 60 * 60
+
+    /// `entries` without the long-settled ones: fired more than `retention` ago, and
+    /// date-only reminders whose day is more than `retention` past (they arm nothing, so
+    /// nothing will ever fire or clear them). An unfired timed reminder is never pruned,
+    /// however overdue: firing late is the watcher's job, not deletion's.
+    static func pruned(_ entries: [Stored], now: Date) -> [Stored] {
+        let cutoff = now.timeIntervalSince1970 - retention
+        return entries.filter { entry in
+            if let fired = entry.fired { return fired >= cutoff }
+            if !entry.hasTime, entry.dueDate != .distantFuture {
+                return entry.dueDate.timeIntervalSince1970 >= cutoff
+            }
+            return true
+        }
+    }
+
+    /// The long-settled reminders taken out of the file (`pruned`), saved only where
+    /// something actually went: the watcher's pass asks, so a store nobody adds to
+    /// still shrinks. True where the file changed.
+    @discardableResult
+    public func prune(now: Date = Date()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return LinuxPrivateFiles.withFileLock(lockFile) {
+            refreshLocked()
+            let entries = loaded()
+            let kept = Self.pruned(entries, now: now)
+            guard kept.count != entries.count else { return false }
+            return save(kept)
+        }
+    }
+
     @discardableResult
     public func addStored(_ draft: ReminderDraft, created: Date = Date()) -> Stored? {
         lock.lock()
@@ -186,7 +221,7 @@ public final class LinuxReminderStore: @unchecked Sendable {
         return LinuxPrivateFiles.withFileLock(lockFile) {
             refreshLocked()
             let entry = Stored(draft: draft, id: UUID().uuidString, created: created)
-            return save(loaded() + [entry]) ? entry : nil
+            return save(Self.pruned(loaded(), now: created) + [entry]) ? entry : nil
         }
     }
 

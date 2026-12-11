@@ -156,7 +156,7 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try Self.runUnblocked(process)
             spawnHook?()
             let standDown: Bool = lock.withLock {
                 if cancelled || delivered || stopped { return true }
@@ -177,9 +177,9 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         }
     }
 
-    /// Ends the dictation. Called on the engine's thread, so nothing here waits: the recorder
-    /// is stopped, waited out with a timeout and killed if it hangs, and the final pass run —
-    /// all on the work queue, behind any partial already running.
+    /// Ends the dictation. Called on the engine's thread, so nothing here waits: the recorder is
+    /// interrupted at once (below), then waited out with a timeout, killed if it hangs, and the
+    /// final pass run — that on the work queue, behind any partial pass still finishing.
     public func stop() {
         // `stopped` first, under the lock, before anything is queued: a start
         // block still queued or a recorder still spawning sees it and stands
@@ -192,7 +192,21 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         // delivered its failure; the last two end in the fallback `finish`,
         // so a stopped dictation delivers finished/failed exactly once
         // (`finish` itself is once-only, and a cancel suppresses it).
-        lock.withLock { stopped = true }
+        // The recorder is interrupted now, on the caller's thread, not in the block queued below:
+        // a partial whisper pass may hold the serial work queue for tens of seconds, and the key
+        // being let go must stop the recording when it is let go — speech after it is not the
+        // dictation's. A partial recognizer running meanwhile is ended too: its answer would be
+        // dropped as stopped, and the final pass queues behind it. Only the first stop does this
+        // (a second finds no recorder of its own to end — the queued block has taken it, or a
+        // final pass is the recognizer then). A recorder still spawning is not registered yet:
+        // `stopped` stands it down where it registers, as before.
+        let ending: (Process?, Process?) = lock.withLock {
+            let first = !stopped && !cancelled && !delivered
+            stopped = true
+            return first ? (recorder, recognizer) : (nil, nil)
+        }
+        if let recorder = ending.0, recorder.isRunning { recorder.interrupt() }
+        if let recognizer = ending.1, recognizer.isRunning { recognizer.terminate() }
         _ = bumpGeneration()
         workQueue.async { [weak self] in
             guard let self, !lock.withLock({ cancelled }) else { return }
@@ -205,9 +219,11 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
                 return (recorder, recordingURL, sourcePCM, sourceRate)
             }
             let (recorder, url, source, rate) = taken
-            if let recorder, recorder.isRunning {
-                // SIGINT is arecord's clean stop; the raw file holds everything up to it.
-                recorder.interrupt()
+            if let recorder {
+                // SIGINT is arecord's clean stop; the raw file holds everything up to it. Sent
+                // already where `stop` could (above); sent here for one registered since, and
+                // waited out either way so it is reaped before its file is read.
+                if recorder.isRunning { recorder.interrupt() }
                 Self.wait(recorder, timeout: 2)
             }
             if let source {
@@ -257,6 +273,21 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
             }
             if let url { try? FileManager.default.removeItem(at: url) }
         }
+    }
+
+    /// A process started with no signal blocked on this thread, its mask as it was after — the
+    /// core launcher's own guard (`FoundationProcessLauncher.unblocked`), for the processes this
+    /// shell starts itself. A child inherits the starting thread's mask, and libdispatch's threads
+    /// block SIGINT/SIGTERM among nearly every signal: started from the work queue as they were,
+    /// `arecord` could not be interrupted (every dictation waited out the 2 s and was SIGKILLed,
+    /// recording meanwhile) and a recognizer could not be terminated. Only while it starts,
+    /// never across a wait.
+    private static func runUnblocked(_ process: Process) throws {
+        var none = sigset_t(), mask = sigset_t()
+        sigemptyset(&none)
+        pthread_sigmask(SIG_SETMASK, &none, &mask)
+        defer { pthread_sigmask(SIG_SETMASK, &mask, nil) }
+        try process.run()
     }
 
     /// Waits for a process, killing it at the timeout: a hung recorder or recognizer must not
@@ -340,7 +371,7 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
     // MARK: Recognition
 
     private static var arecordPath: String? {
-        ["/usr/bin/arecord", "/bin/arecord"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        [LinuxOpen.toolPath("arecord"), "/bin/arecord"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     /// One recognition (on the work queue): wraps the PCM, runs whisper.cpp over it, and delivers —
@@ -402,7 +433,7 @@ public final class LinuxDictationSession: LinuxDictation, @unchecked Sendable {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try Self.runUnblocked(process)
         } catch {
             return .failed(tr("语音识别启动不了：", "The speech recognizer could not start: ")
                            + error.localizedDescription)

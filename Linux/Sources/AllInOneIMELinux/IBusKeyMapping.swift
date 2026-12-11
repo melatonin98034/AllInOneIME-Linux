@@ -16,6 +16,10 @@ public enum IBusKeyMapping {
     public static let lockMask: UInt32 = 1 << 1
     public static let controlMask: UInt32 = 1 << 2
     public static let mod1Mask: UInt32 = 1 << 3
+    /// X11 Mod4, where Super sits in the modifier map: XIM clients report Super+key with this bit
+    /// and never the GDK super bit below, so without it a Super chord in those apps reached the
+    /// session as a plain character.
+    public static let mod4Mask: UInt32 = 1 << 6
     public static let superMask: UInt32 = 1 << 26
     public static let metaMask: UInt32 = 1 << 28
     public static let releaseMask: UInt32 = 1 << 30
@@ -31,9 +35,35 @@ public enum IBusKeyMapping {
         if state & shiftMask != 0 { modifiers.insert(.shift) }
         if state & controlMask != 0 { modifiers.insert(.control) }
         if state & mod1Mask != 0 { modifiers.insert(.option) }
-        if state & (superMask | metaMask) != 0 { modifiers.insert(.command) }
+        if state & (superMask | metaMask | mod4Mask) != 0 { modifiers.insert(.command) }
         if state & lockMask != 0 { modifiers.insert(.capsLock) }
         return modifiers
+    }
+
+    /// The state mask as it stands *after* a modifier key's own event. X11, GDK and IBus hand an event the
+    /// modifiers held before it: a Shift press arrives without ShiftMask and its release with it. The core reads a
+    /// `ModifierChange`'s modifiers as those down now (the Mac's flagsChanged meaning: a Shift press carries
+    /// `.shift`, its release does not), so the key's own bit is set on its press and cleared on its release here.
+    /// Caps Lock is left as the state says: its bit is a lock, not a key held. Any other keyval: the state as is.
+    public static func stateAfterModifierEvent(keyval: UInt32, state: UInt32) -> UInt32 {
+        let bit: UInt32
+        switch keyval {
+        case 0xFFE1, 0xFFE2: bit = shiftMask
+        case 0xFFE3, 0xFFE4: bit = controlMask
+        case 0xFFE9, 0xFFEA: bit = mod1Mask
+        case 0xFFE7, 0xFFE8: bit = metaMask
+        case 0xFFEB, 0xFFEC, 0xFFED, 0xFFEE: bit = superMask
+        default: return state
+        }
+        if isRelease(state) {
+            // A Super release clears every bit Super can arrive by (the GDK super/meta bits and
+            // XIM's Mod4): clearing only its own left `.command` standing in the change where the
+            // client had reported the chord by Mod4.
+            let cleared = (keyval == 0xFFEB || keyval == 0xFFEC || keyval == 0xFFED || keyval == 0xFFEE)
+                ? bit | metaMask | mod4Mask : bit
+            return state & ~cleared
+        }
+        return state | bit
     }
 
     /// The key a keyval names, where it isn't one that types text: nil for those (they are `.character`, or `.space`).

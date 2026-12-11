@@ -282,7 +282,7 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
                 if keptSalt != salt { keep(salt) }
                 if keptSalt == salt, stats.keptApart(salt), let without = try stats.kept().data { data = without }
             }
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            LinuxPrivateFiles.ensurePrivateDirectory(fileURL.deletingLastPathComponent())
             try Platform.current.files.writePrivate(data, to: fileURL)
         } catch {
             state.withLock { $0.dirty = true }  // tried again with the next count, or at `flush`

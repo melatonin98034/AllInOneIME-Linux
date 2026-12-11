@@ -5,8 +5,9 @@
  * for the call. All calls happen on the engine's main thread. A NULL engine pointer is tolerated by every call
  * (it does nothing; `aioime_engine_key` answers 0). Candidate indexes — the highlighted row handed to the
  * candidates callback, and the index handed back by a click — are absolute indexes into the rows last shown
- * (the same index space on both sides), not page-relative: the lookup table is built from those rows in order
- * and its cursor is set to the highlighted index, so IBus's own paging of the table does not renumber them. */
+ * (the same index space on both sides): the lookup table is built from those rows in order and its cursor is
+ * set to the highlighted index. IBus panels report a click relative to the page they show, so engine.c turns
+ * that page-relative index into the absolute one before calling `aioime_engine_candidate_clicked`. */
 #ifndef AIOIME_BRIDGE_H
 #define AIOIME_BRIDGE_H
 
@@ -32,6 +33,39 @@ void aioime_shell_start(void);
 
 /* What main does as it ends (its bus disconnected): the question sessions' processes end with it. */
 void aioime_shell_stop(void);
+
+/* librime ended before the process does (its deployment joined, its sessions dropped, `finalize`):
+ * main calls it once the engines are down, on every way out. A no-op where librime never started,
+ * and only ever done once. */
+void aioime_rime_finalize(void);
+
+/* The row a panel click means, as an absolute index into the rows last shown, or -1 for a click
+ * past the end. Panels report the click relative to the page they show, and the page shown is the
+ * one holding the lookup table's cursor (the highlighted row), so the page's first row is added
+ * back. An index at or past the page size cannot be page-relative and is taken as absolute already.
+ * Pure arithmetic, kept here so it can be checked without a daemon: page size 10, cursor on row 15,
+ * click 0 is row 10 — a 20-row clipboard history's second page — never row 0. */
+static inline int32_t aioime_candidate_absolute_row(uint32_t index, uint32_t page_size, uint32_t cursor,
+                                                    uint32_t rows) {
+    uint32_t absolute = index;
+    if (page_size > 0 && index < page_size)
+        absolute = (cursor / page_size) * page_size + index;
+    return absolute < rows ? (int32_t)absolute : -1;
+}
+
+/* Whether a `ibus_bus_request_name` reply says this process owns the name: 1 is the primary owner.
+ * With `IBUS_BUS_NAME_FLAG_DO_NOT_QUEUE` a second engine process is told so at once (3, the name
+ * exists) instead of being queued (2) behind the first, unreachable in its main loop. */
+static inline int aioime_name_reply_is_primary(uint32_t reply) { return reply == 1; }
+
+/* Whether `_NET_ACTIVE_WINDOW` may be trusted to name the app being typed into. On a plain X11
+ * session it may. In a Wayland session it names X11 windows only: while a native Wayland app is
+ * focused it can still name the last X11 app, so there the window must also carry the focused
+ * state (`_NET_WM_STATE_FOCUSED`) — an XWayland app actually being typed into does, and keeps its
+ * identity; a stale name without it answers unnamed rather than the wrong app. */
+static inline int aioime_active_window_trusted(int wayland_session, int window_focused) {
+    return !wayland_session || window_focused;
+}
 
 /* Makes an engine: the pointer to hand back to every other call here. `userdata` goes to every callback
  * except `wake`, which gets `wake_userdata`: the wake may arrive from any thread at any moment, including

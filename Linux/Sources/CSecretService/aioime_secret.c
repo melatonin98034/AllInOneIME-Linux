@@ -38,10 +38,14 @@ static int fail_message(const char *message, char **error_out) {
 }
 
 /// The items under (service, account), secrets not loaded: the caller unrefs each and frees the list.
-static GList *find_items(const char *service, const char *account, GError **error) {
+/// `unlock` is for the paths that actually read a secret (a read, and a write's snapshot of the
+/// old item): a locked keyring then asks the user to unlock instead of failing the load. Listing
+/// accounts or attributes never unlocks — it runs often and must not pop a prompt.
+static GList *find_items(const char *service, const char *account, gboolean unlock, GError **error) {
     GHashTable *attributes = secret_attributes_build(aioime_schema(), "service", service, "account", account, NULL);
+    SecretSearchFlags flags = SECRET_SEARCH_ALL | (unlock ? SECRET_SEARCH_UNLOCK : 0);
     GList *items = secret_service_search_sync(NULL, aioime_schema(), attributes,
-                                              SECRET_SEARCH_ALL, NULL, error);
+                                              flags, NULL, error);
     g_hash_table_unref(attributes);
     return items;
 }
@@ -229,7 +233,7 @@ static gboolean snapshot_take(SecretItem *item, struct snapshot *snap, GError **
 static gboolean restore_snapshot(const char *service, const char *account, struct snapshot *snap,
                                  const char *fallback_created, const char *fallback_modified,
                                  GError **error) {
-    GList *present = find_items(service, account, error);
+    GList *present = find_items(service, account, FALSE, error);
     if (*error) { g_list_free_full(present, g_object_unref); return FALSE; }
     long long snap_modified = snap->modified ? strtoll(snap->modified, NULL, 10) : -1;
     for (GList *walk = present; walk; walk = walk->next) {
@@ -258,7 +262,7 @@ static gboolean restore_snapshot(const char *service, const char *account, struc
                                  nonce, error);
     gboolean verified = FALSE;
     if (stored && !*error) {
-        GList *check = find_items(service, account, error);
+        GList *check = find_items(service, account, FALSE, error);
         verified = !*error && check && item_with_nonce(check, nonce) != NULL;
         g_list_free_full(check, g_object_unref);
         if (!verified && !*error)
@@ -272,7 +276,7 @@ static gboolean restore_snapshot(const char *service, const char *account, struc
 int aioime_secret_write(const char *service, const char *account, const char *secret, const char *label,
                         const char *comment, const char *ending, const char *saved, char **error_out) {
     GError *error = NULL;
-    GList *old = find_items(service, account, &error);
+    GList *old = find_items(service, account, TRUE, &error);
     if (error) return fail(error, error_out);
     // The item's created stamp is its first save's, kept across the saves after (the core's KeyCache tells
     // a changed item from an unchanged one by its stamps). The newest old item is also snapshotted
@@ -309,7 +313,7 @@ int aioime_secret_write(const char *service, const char *account, const char *se
     }
     // The store said yes; prove the item is there (by its nonce) before anything
     // old is deleted. A store that can't be verified deletes nothing.
-    GList *now = find_items(service, account, &error);
+    GList *now = find_items(service, account, FALSE, &error);
     SecretItem *fresh = (!error && now) ? item_with_nonce(now, nonce) : NULL;
     if (!fresh) {
         g_list_free_full(now, g_object_unref);
@@ -344,7 +348,7 @@ int aioime_secret_write(const char *service, const char *account, const char *se
         // a fresh nonce, verified), so the account keeps its key either way.
         GError *rollback_error = NULL;
         gboolean rolled = FALSE;
-        GList *present = find_items(service, account, &rollback_error);
+        GList *present = find_items(service, account, FALSE, &rollback_error);
         if (!rollback_error && present) {
             SecretItem *added = item_with_nonce(present, nonce);
             rolled = !added || secret_item_delete_sync(added, NULL, &rollback_error);
@@ -377,7 +381,7 @@ int aioime_secret_write(const char *service, const char *account, const char *se
     // Deleted, and the new item still there — checked, not assumed: success is
     // only reported for a key that can be found. Where it vanished under the
     // cleanup, the snapshot goes back before the failure is reported.
-    GList *check = find_items(service, account, &error);
+    GList *check = find_items(service, account, FALSE, &error);
     gboolean present = !error && check && item_with_nonce(check, nonce) != NULL;
     g_list_free_full(check, g_object_unref);
     if (!present) {
@@ -434,7 +438,7 @@ int aioime_secret_write(const char *service, const char *account, const char *se
 
 int aioime_secret_read(const char *service, const char *account, char **secret_out, char **error_out) {
     GError *error = NULL;
-    GList *items = find_items(service, account, &error);
+    GList *items = find_items(service, account, TRUE, &error);
     if (error) return fail(error, error_out);
     if (!items) return 1;
     SecretItem *item = newest_item(items);
@@ -457,7 +461,7 @@ int aioime_secret_read(const char *service, const char *account, char **secret_o
 
 int aioime_secret_clear(const char *service, const char *account, char **error_out) {
     GError *error = NULL;
-    GList *items = find_items(service, account, &error);
+    GList *items = find_items(service, account, FALSE, &error);
     if (error) return fail(error, error_out);
     if (!items) return 1;
     gboolean cleared = delete_items(items, &error);
@@ -473,7 +477,7 @@ int aioime_secret_attributes(const char *service, const char *account, char **la
                              char **ending_out, char **saved_out, long long *created_out,
                              long long *modified_out, char **error_out) {
     GError *error = NULL;
-    GList *items = find_items(service, account, &error);
+    GList *items = find_items(service, account, FALSE, &error);
     if (error) return fail(error, error_out);
     if (!items) return 1;
     SecretItem *item = newest_item(items);
@@ -502,7 +506,7 @@ int aioime_secret_accounts(const char *service, char **joined_out, char **error_
     if (error) return fail(error, error_out);
     // One line per account, however many items an account has (a failed cleanup's duplicates
     // must not list the provider twice).
-    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     GString *joined = g_string_new("");
     for (GList *walk = items; walk; walk = walk->next) {
         GHashTable *item_attributes = secret_item_get_attributes(SECRET_ITEM(walk->data));

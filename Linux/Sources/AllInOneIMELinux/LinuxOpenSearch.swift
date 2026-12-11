@@ -49,6 +49,8 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     private let appDirs: [URL]
     private let fileRoots: [URL]
     private let pinyinTableURL: URL
+    private let lifetime: TimeInterval
+    private let rebuildQueue: DispatchQueue
     private let lock = NSLock()
     private var apps: [App] = []
     private var appsStamp = ""
@@ -69,16 +71,19 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     /// What the indexed text files contain (`searchFiles`' second half), rebuilt with the file index.
     let contentIndex = LinuxContentIndex()
 
-    static let fileIndexLifetime: TimeInterval = 120
+    @usableFromInline static let fileIndexLifetime: TimeInterval = 120
     static let fileIndexLimit = 30_000
     static let fileIndexDepth = 8
     /// Folders the walk never enters: hidden ones (any name starting with ".") and these.
     static let skippedFolders: Set<String> = ["node_modules", "DerivedData"]
 
     public init(appDirs: [URL] = LinuxOpenSearch.defaultAppDirs, fileRoots: [URL] = LinuxOpenSearch.defaultFileRoots,
-                pinyinTable: URL? = nil) {
+                pinyinTable: URL? = nil, fileIndexLifetime: TimeInterval = LinuxOpenSearch.fileIndexLifetime,
+                rebuildQueue: DispatchQueue = DispatchQueue.global(qos: .utility)) {
         self.appDirs = appDirs
         self.fileRoots = fileRoots
+        self.lifetime = fileIndexLifetime
+        self.rebuildQueue = rebuildQueue
         self.pinyinTableURL = pinyinTable
             ?? LinuxPaths.rimeSharedDir.appendingPathComponent("cn_dicts/8105.dict.yaml")
     }
@@ -284,14 +289,31 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     }
 
     /// The file index, rebuilt when an async search finds it stale: the walk is the slow part, and it
-    /// never runs on a key's thread.
+    /// never runs on a key's thread. A stale index that exists is rebuilt in the background and the
+    /// search answers from it meanwhile — a full search must not wait out a fresh walk of the home
+    /// folder (and the content index's reads) just because the lifetime ran out. Only the very
+    /// first build runs on the caller's thread: there is no old index to answer from, and
+    /// `prepare()` has normally already queued it as the first engine was made.
     public func refreshFilesIfStale() {
         lock.lock()
-        let stale = filesBuilt.map { Date().timeIntervalSince($0) > Self.fileIndexLifetime } ?? true
+        let stale = filesBuilt.map { Date().timeIntervalSince($0) > lifetime } ?? true
+        let firstBuild = filesBuilt == nil
         let wasBuilding = building
         if stale && !wasBuilding { building = true }
         lock.unlock()
-        if stale && !wasBuilding { rebuildFiles() }
+        guard stale && !wasBuilding else { return }
+        if firstBuild {
+            rebuildFiles()
+        } else {
+            rebuildQueue.async { [weak self] in self?.rebuildFiles() }
+        }
+    }
+
+    /// Whether a file-index rebuild is running (a test waits for the background one to land).
+    var fileIndexBuilding: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return building
     }
 
     private func rebuildFiles() {
@@ -708,16 +730,69 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     }
 
     /// The user's own folders, as the Mac's app index keeps Finder's places: the home folder's standard
-    /// subfolders that exist, standing for the paths inside them in a query ("downloads pdf").
-    static func places() -> [FileSearchRanking.Found] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"].compactMap { name in
-            let path = home.appendingPathComponent(name).path
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue
-            else { return nil }
-            return FileSearchRanking.Found(path: path, names: [name], isPlace: true)
+    /// subfolders that exist, standing for the paths inside them in a query ("downloads pdf"). On a
+    /// localised desktop xdg-user-dirs names them in the user's language （桌面/下载/文档…), so the
+    /// folder is read from `~/.config/user-dirs.dirs` where it names one — and the place's names keep
+    /// both the English name and the folder's own, so "downloads pdf" and "下载 pdf" both reach it.
+    static func places(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                       userDirsFile: URL? = nil,
+                       environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> [FileSearchRanking.Found] {
+        let standard: [(key: String, name: String)] = [
+            ("XDG_DESKTOP_DIR", "Desktop"), ("XDG_DOCUMENTS_DIR", "Documents"),
+            ("XDG_DOWNLOAD_DIR", "Downloads"), ("XDG_PICTURES_DIR", "Pictures"),
+            ("XDG_MUSIC_DIR", "Music"), ("XDG_VIDEOS_DIR", "Videos"),
+        ]
+        let localised = userDirs(at: userDirsFile ?? defaultUserDirsFile(home: home, environment: environment),
+                                 home: home)
+        return standard.compactMap { key, name in
+            let candidates = [localised[key], home.appendingPathComponent(name).path]
+                .compactMap { $0 }
+            guard let path = candidates.first(where: { candidate in
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            }) else { return nil }
+            var names = [name]
+            let own = (path as NSString).lastPathComponent
+            if !own.isEmpty, !names.contains(own) { names.append(own) }
+            return FileSearchRanking.Found(path: path, names: names, isPlace: true)
         }
+    }
+
+    /// `user-dirs.dirs`' place: `$XDG_CONFIG_HOME/user-dirs.dirs`, else `~/.config/user-dirs.dirs`.
+    static func defaultUserDirsFile(home: URL, environment: [String: String]) -> URL {
+        if let config = environment["XDG_CONFIG_HOME"], config.hasPrefix("/") {
+            return URL(fileURLWithPath: config, isDirectory: true)
+                .appendingPathComponent("user-dirs.dirs")
+        }
+        return home.appendingPathComponent(".config/user-dirs.dirs")
+    }
+
+    /// The folders `user-dirs.dirs` names, by key: `XDG_DOWNLOAD_DIR="$HOME/下载"` — `$HOME`
+    /// expanded, quotes taken off, only absolute paths kept (a relative or empty value names
+    /// no folder; xdg-user-dirs writes `$HOME` itself for a disabled one, which the caller
+    /// then finds is the home folder and the English candidate still gets its turn only
+    /// where that path isn't a folder — so a value naming the home folder whole is dropped).
+    static func userDirs(at file: URL, home: URL) -> [String: String] {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [:] }
+        var dirs: [String: String] = [:]
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.hasPrefix("#"), let equals = trimmed.firstIndex(of: "=") else { continue }
+            let key = String(trimmed[..<equals]).trimmingCharacters(in: .whitespaces)
+            var value = String(trimmed[trimmed.index(after: equals)...])
+                .trimmingCharacters(in: .whitespaces)
+            if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                value = String(value.dropFirst().dropLast())
+            }
+            if value == "$HOME" || value.hasPrefix("$HOME/") {
+                value = home.path + value.dropFirst("$HOME".count)
+            }
+            guard value.hasPrefix("/"), value != home.path else { continue }
+            dirs[key] = value
+        }
+        return dirs
     }
 
     /// A found path's row, as the Mac's `FileSearch.result` makes it: the file's own name, an app's

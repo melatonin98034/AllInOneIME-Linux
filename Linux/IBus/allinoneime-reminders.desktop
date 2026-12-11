@@ -2,6 +2,7 @@
 Type=Application
 Name=AllInOneIME reminder alarms
 Comment=Fires AllInOneIME's reminders when their time comes, on sessions without a systemd user manager
+TryExec=/usr/libexec/allinoneime-config
 Exec=/usr/libexec/allinoneime-config reminder-daemon
 X-GNOME-Autostart-enabled=true
 NoDisplay=true

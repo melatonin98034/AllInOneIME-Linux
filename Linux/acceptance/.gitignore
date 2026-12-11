@@ -1,3 +1,11 @@
 rime-backup-*/
 *.pid
 session.env
+# Acceptance run leftovers: logs, screenshots and recordings are evidence for a
+# round, not source. Already-tracked ones stay tracked until the coordinator
+# untracks them in the staging repo; these rules stop new ones joining them.
+*.log
+*.out
+shots/
+*.wav
+__pycache__/

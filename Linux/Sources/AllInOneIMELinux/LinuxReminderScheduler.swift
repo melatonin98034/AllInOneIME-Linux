@@ -35,6 +35,10 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     /// The systemctl calls, in order, each waited for: a `daemon-reload` must have landed before
     /// the `enable` that names the new unit, and neither may hold the engine's thread.
     private let systemctlQueue = DispatchQueue(label: "allinoneime.reminder-systemctl", qos: .utility)
+    /// When the watcher's pass last pruned the store: pruning re-reads the file, so
+    /// the 5-second pass asks at most hourly (adding and firing prune as they go).
+    private var lastPrune: Date?
+    private let pruneLock = NSLock()
 
     /// A scheduler over `store`. The seams (the systemd directory, whether a user manager answers, the
     /// fire command's path, the notification) are a test's to stand in for; the desktop's are the real
@@ -290,10 +294,51 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
         return .init(title: stored.title, body: due, fallbackTitle: "AllInOneIME", fallbackBody: due)
     }
 
+    /// `fire` as the one-shot `remind-fire` command runs it: the units are cleaned up
+    /// synchronously before the process exits — the async cleanup `fire` queues would
+    /// never run in a process that ends right after, and the stale `Persistent` timer
+    /// would re-fire a no-op at every login. Cleanup runs even where nothing fired
+    /// (already fired, gone): that stale timer is exactly the one to take down.
+    @discardableResult
+    public func fireOneShot(id: String, now: Date = Date()) -> Bool {
+        let fired = fire(id: id, now: now)
+        // Wait out the async cleanup `fire` queued (and any arm still in flight),
+        // then sweep on this thread: one-shot, so waiting is the point.
+        systemctlQueue.sync {}
+        cleanupUnits()
+        store.prune(now: now)
+        return fired
+    }
+
+    /// Every pending timed reminder armed on systemd, waited for: what the watcher
+    /// daemon does before standing down where a user manager answers (`reminderDaemon`)
+    /// — reminders added in a session without one have no timers yet, and standing
+    /// down without arming them would leave them to nobody. True where a user
+    /// manager answers (the daemon then exits); false where the watcher must stay.
+    @discardableResult
+    public func armAllPendingAndWait(now: Date = Date()) -> Bool {
+        guard systemdAvailable() else { return false }
+        let pending = store.all().filter { $0.fired == nil && $0.hasTime && $0.date != nil }
+        systemctlQueue.sync {
+            for stored in pending {
+                if let date = stored.date { armOnQueue(stored, date: date) }
+            }
+            cleanupUnits()
+        }
+        store.prune(now: now)
+        return true
+    }
+
     /// Every alarm whose time has come, fired: the watcher's pass. What fired, soonest first.
     @discardableResult
     public func fireDue(now: Date = Date()) -> [LinuxReminderStore.Stored] {
-        store.dueUnfired(now: now).filter { fire(id: $0.id, now: now) }
+        let fired = store.dueUnfired(now: now).filter { fire(id: $0.id, now: now) }
+        pruneLock.lock()
+        let due = lastPrune.map { now.timeIntervalSince($0) >= 3600 } ?? true
+        if due { lastPrune = now }
+        pruneLock.unlock()
+        if due { store.prune(now: now) }
+        return fired
     }
 
     private func log(_ what: String) {

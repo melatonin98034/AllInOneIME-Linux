@@ -13,11 +13,21 @@ GType aioime_engine_get_type(void);
  * shell stops, instead of quitting under them. */
 void aioime_engines_destroy_all(void);
 
+/* The shell stopped once, however the process ends: the disconnect stops it, and the way out
+ * after `ibus_main` returns would stop it again. */
+static gboolean shell_stopped = FALSE;
+static void stop_shell_once(void) {
+    if (!shell_stopped) {
+        shell_stopped = TRUE;
+        aioime_shell_stop(); /* the question sessions' processes end with the engine */
+    }
+}
+
 static void on_disconnected(IBusBus *bus, gpointer data) {
     (void)bus;
     (void)data;
     aioime_engines_destroy_all(); /* the fields' sessions end first */
-    aioime_shell_stop();          /* the question sessions' processes end with the engine */
+    stop_shell_once();
     ibus_quit();
 }
 
@@ -33,7 +43,8 @@ int main(int argc, char **argv) {
     IBusBus *bus = ibus_bus_new();
     if (!ibus_bus_is_connected(bus)) {
         g_warning("AllInOneIME: not connected to the IBus daemon");
-        aioime_shell_stop();
+        stop_shell_once();
+        aioime_rime_finalize();
         g_object_unref(bus);
         return 1;
     }
@@ -43,12 +54,15 @@ int main(int argc, char **argv) {
     ibus_factory_add_engine(factory, "allinoneime", aioime_engine_get_type());
 
     if (by_daemon) {
-        /* 0 is failure (ibusbus.h): a name not granted — another engine process holding it, the
-         * daemon refusing — leaves a process no field can reach, which should say so and go,
-         * not sit in the main loop looking started. */
-        if (ibus_bus_request_name(bus, "org.allinoneime.IBus.AllInOneIME", 0) == 0) {
+        /* Only the primary owner (reply 1) is started. `DO_NOT_QUEUE`: a second engine process
+         * is refused at once instead of queued behind the first — queued, it sat in its main
+         * loop unreachable, looking started, and would have taken over unasked when the first
+         * went. A name not granted leaves a process no field can reach: say so and go. */
+        if (!aioime_name_reply_is_primary(ibus_bus_request_name(
+                bus, "org.allinoneime.IBus.AllInOneIME", IBUS_BUS_NAME_FLAG_DO_NOT_QUEUE))) {
             g_warning("AllInOneIME: the daemon did not grant the engine name");
-            aioime_shell_stop();
+            stop_shell_once();
+            aioime_rime_finalize();
             g_object_unref(factory);
             g_object_unref(bus);
             return 1;
@@ -68,7 +82,8 @@ int main(int argc, char **argv) {
         g_free(path);
         g_free(directory);
         if (!registered) {
-            aioime_shell_stop();
+            stop_shell_once();
+            aioime_rime_finalize();
             g_clear_object(&component);
             g_object_unref(factory);
             g_object_unref(bus);
@@ -78,7 +93,12 @@ int main(int argc, char **argv) {
     }
 
     ibus_main();
+    /* However the loop ended (disconnect, logout, `ibus restart`): the engines down first, the
+     * shell stopped, and librime finalized before the process's own teardown runs its static
+     * destructors under live sessions and a possibly-running deployment. */
     aioime_engines_destroy_all();
+    stop_shell_once();
+    aioime_rime_finalize();
     g_object_unref(factory);
     g_object_unref(bus);
     return 0;
