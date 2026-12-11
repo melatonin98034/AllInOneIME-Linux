@@ -42,8 +42,7 @@ public final class LinuxOpenHistory: @unchecked Sendable {
         current.record(path)
         history = current
         if let data = try? JSONEncoder().encode(current) {
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
+            LinuxPrivateFiles.ensurePrivateDirectory(file.deletingLastPathComponent())
             do {
                 try Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
             } catch {

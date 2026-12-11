@@ -13,7 +13,10 @@ import Glibc
 /// `remind-fire <id>`: the alarm for one reminder, as its systemd timer's service runs it
 /// (`LinuxReminderScheduler.fire` — marked fired first, then the notification).
 func remindFire(_ id: String) {
-    let fired = LinuxReminderScheduler.shared.fire(id: id)
+    // One-shot: the fired reminder's systemd units are taken down synchronously
+    // before this process exits (`fireOneShot`), or the Persistent timer would
+    // re-fire a no-op at every login.
+    let fired = LinuxReminderScheduler.shared.fireOneShot(id: id)
     let shown = id.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
         .map(String.init).joined()
     print(fired ? "reminder \(shown): fired" : "reminder \(shown): nothing to fire (unknown, timeless, or already fired)")
@@ -23,6 +26,15 @@ func remindFire(_ id: String) {
 /// few seconds and fires what is due (`LinuxReminderScheduler.fireDue`). Runs until the session ends
 /// it; started by the install's autostart entry, as it is started here by hand for a test.
 func reminderDaemon() -> Never {
+    // Where a systemd user manager answers, its timers are the alarm: arm any
+    // reminder that has no timer yet (added in a session without one), waited
+    // for, and stand down instead of polling every 5 s in every session beside
+    // the timers. Only a session with no user manager keeps the watcher.
+    if LinuxReminderScheduler.shared.armAllPendingAndWait() {
+        FileHandle.standardError.write(Data(
+            "allinoneime-config: systemd user timers handle reminders; watcher standing down\n".utf8))
+        exit(0)
+    }
     // One watcher, however many autostarts ask: a second daemon stands down.
     guard let daemonLock = LinuxReminderScheduler.shared.acquireDaemonLock() else {
         FileHandle.standardError.write(Data("allinoneime-config: a reminder daemon is already watching; standing down\n".utf8))

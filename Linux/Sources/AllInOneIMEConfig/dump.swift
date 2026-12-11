@@ -56,7 +56,13 @@ func dumpJSON(_ config: Config) -> String {
         "triggers": Config.commandTriggers,
         "defaultInput": config.defaultInput.rawValue,
         "inputLanguages": config.inputLanguages.map(\.rawValue),
-        "languages": Language.allCases.map { ["code": $0.rawValue, "name": $0.displayName] },
+        // Both names, as the output languages carry theirs: the window
+        // picks by the interface language in force (Chinese/English
+        // only on Linux). `name` stays for older windows.
+        "languages": Language.allCases.map {
+            ["code": $0.rawValue, "name": $0.displayName,
+             "nameZh": $0.displayName, "nameEn": $0.englishName]
+        },
         "clipboardHistory": [
             "on": config.clipboardHistoryOn,
             "limit": config.clipboardHistoryKept,

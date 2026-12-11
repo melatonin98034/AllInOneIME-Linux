@@ -221,7 +221,7 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Maintainer: MicroZ LLC <support@allinoneime.com>
-Depends: ibus, ibus-gtk3, libibus-1.0-5, libsecret-1-0, libsecret-tools, libglib2.0-0t64, libglib2.0-bin, libstdc++6, libx11-6, libgoogle-glog0v6t64, libyaml-cpp0.8, libleveldb1d, libmarisa0, libopencc1.1, liblua5.4-0, libsnappy1v5, libcurl4t64, python3-gi, gir1.2-gtk-3.0, alsa-utils, wl-clipboard, xdg-utils, xclip, libnotify-bin
+Depends: ibus, ibus-gtk3, libibus-1.0-5, libsecret-1-0, libsecret-tools, libglib2.0-0t64, libglib2.0-bin, libstdc++6, libx11-6, libxml2, libgoogle-glog0v6t64, libyaml-cpp0.8, libleveldb1d, libmarisa0, libopencc1.1, liblua5.4-0, libsnappy1v5, libcurl4t64, python3-gi, gir1.2-gtk-3.0, alsa-utils, wl-clipboard, xdg-utils, xclip, libnotify-bin
 Recommends: gnome-keyring, ibus-gtk4
 Description: AllInOneIME for Linux (IBus)
  An input method that puts AI inside every text field: press the user-defined
@@ -242,7 +242,7 @@ if [ "$1" = configure ]; then
     # Refresh the caches that name this package's files: IBus's component registry (so the engine
     # is selectable without a re-login where the daemon re-reads it) and the desktop database
     # (the settings window's menu entry). Best-effort: a machine without the tools still installs.
-    if command -v ibus >/dev/null 2>&1; then ibus write-cache >/dev/null 2>&1 || true; fi
+    if command -v ibus >/dev/null 2>&1; then ibus write-cache --system >/dev/null 2>&1 || true; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
     fi
@@ -256,7 +256,7 @@ cat > "$STAGE/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] || [ "$1" = purge ]; then
-    if command -v ibus >/dev/null 2>&1; then ibus write-cache >/dev/null 2>&1 || true; fi
+    if command -v ibus >/dev/null 2>&1; then ibus write-cache --system >/dev/null 2>&1 || true; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
     fi

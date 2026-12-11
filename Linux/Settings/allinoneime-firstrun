@@ -24,7 +24,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-def _is_chinese():
+def _locale_is_chinese():
     for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
         value = os.environ.get(name) or ""
         if value:
@@ -32,9 +32,50 @@ def _is_chinese():
     return False
 
 
+def _saved_language():
+    """The interface language saved in the settings (`ui-language`), read
+    through the config tool as the settings window reads it — never by
+    parsing the config file here. "zh"/"en" where one is saved, else
+    None (follow the system, or the tool couldn't be asked)."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    candidates = [os.environ.get("AIOIME_CONFIG", ""),
+                  os.path.join(here, "allinoneime-config"),
+                  "/usr/libexec/allinoneime-config",
+                  "/usr/local/libexec/allinoneime-config",
+                  os.path.join(here, "..", ".build", "debug", "allinoneime-config"),
+                  os.path.join(here, "..", ".build", "release", "allinoneime-config")]
+    tool = next((c for c in candidates
+                 if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+    if tool is None:
+        from shutil import which
+        tool = which("allinoneime-config")
+    if tool is None:
+        return None
+    try:
+        done = subprocess.run([tool, "ui-language"], capture_output=True,
+                              text=True, timeout=3)
+    except Exception:  # unrunnable or too slow: the locale stands in
+        return None
+    # "interface language: zh | en | system"
+    value = done.stdout.strip().rsplit(" ", 1)[-1] if done.returncode == 0 else ""
+    return value if value in ("zh", "en") else None
+
+
+_saved = _saved_language()
+
+
+def _is_chinese():
+    # The saved interface language first, as the settings window and the
+    # panels speak it; the locale only where it follows the system.
+    if _saved is not None:
+        return _saved == "zh"
+    return _locale_is_chinese()
+
+
 def tr(zh, en):
     """Interface text in the user's language, as the shell's `tr()` writes it:
-    Simplified Chinese where the locale is Chinese, English otherwise. (The
+    Simplified Chinese where the saved interface language (or, following
+    the system, the locale) is Chinese, English otherwise. (The
     other catalog languages are the settings window's table's; this window
     carries the two the shell's own strings are written in.)"""
     return zh if _is_chinese() else en

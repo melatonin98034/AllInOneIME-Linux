@@ -1,7 +1,7 @@
 # AllInOneIME Linux — first real-desktop typing acceptance
 
 Date: 2026-12-08 21:02–21:13 PT. Machine: this VM (Ubuntu 24.04.5 LTS, 4 CPU,
-7.8 GiB RAM, 7.0 GiB free disk). Repo: `/home/hatch/workspace/allinoneime-linux-port/`
+7.8 GiB RAM, 7.0 GiB free disk). Repo: `~/workspace/allinoneime-linux-port/`
 (public MicroZ-LLC/AllInOneIME, commit 77e7edb). Swift 6.4.1 at
 `~/swift-toolchain-6.4/`. No commit, no push, no change to Core or librime.
 Engine under test: the existing `StandInEngine` (3-word dictionary:
@@ -1123,7 +1123,7 @@ index: text extensions only, at most 256 KB a file, 20,000 files, 128 MB in all,
 exclusions, UTF-8 only. `LinuxOpenSearch.fullResults` composes the core's `FileSearchRanking`
 search over the name index with content matches flagged `matchedContent`, exactly the Mac's full
 search's shape. Fixtures: a `Round10 Settings` desktop entry whose Chinese name is 设置， and
-`/home/hatch/round10-notes.txt` containing the word `zebraunicorn`.
+`~/round10-notes.txt` containing the word `zebraunicorn`.
 
 | # | Step | Result |
 | --- | --- | --- |
@@ -1488,7 +1488,7 @@ tool, without any login:
 
 - **Codex** — `codex login status`: not logged in. The app-server's `initialize` handshake
   succeeds without login (real reply: userAgent "aioime-probe/0.164.0-alpha.9 (Ubuntu 24.4.0;
-  x86_64)", codexHome `/home/hatch/.codex`). In the IME: a real `codex` process was spawned by
+  x86_64)", codexHome `~/.codex`). In the IME: a real `codex` process was spawned by
   the session, the panel showed "Answering...", and after 37.6 s the header read **"The Codex
   session didn't respond; the AI provider answered this time"** — the not-signed-in
   app-server never answers a turn, and the designed fallback did. Shots:
@@ -1697,3 +1697,39 @@ Installed clean (the VM had been replaced again; dependencies already present th
 
 The ledger moves 13 items ◐ → ✓ (80 ✓ · 62 ◐ · eco 5 · ✗ 1); each move's evidence is above or in
 the new unit tests. Nothing in Core or the macOS shell was touched.
+
+## Round 15 — PR #1 review fixes (46 problems + 3 smaller items)
+
+All three batches the owner approved (2026-12-11): first the ones that break things, then
+license/docs, then the rest. The High fixes from PR #2 (Claude Code, unbuilt) were reviewed,
+absorbed and then verified here; the rest were fixed per the `[muse-agent]` partial-agree
+positions already on PR #1, not by the comments' original suggestions where those were wrong.
+
+- **Tests**: `swift test` **256/256** (227 baseline, only added); settings Python suite 16/16;
+  `check-package.sh` source checks ok. One regression the desktop caught and the unit suite
+  could not: the candidate-cursor reset called `ibus_lookup_table_set_cursor_pos` on an empty
+  table, libibus asserted and the engine died on first focus — guarded (`count > 0`), rebuilt,
+  re-verified below.
+- **Voice binary**: whisper-cli rebuilt portable (`GGML_NATIVE=OFF`, AVX-512/AMX off,
+  `build-portable/`): disassembly has **zero** `%zmm` instructions (the old binary had 12,422),
+  no build-machine RUNPATH, DT_NEEDED within the package Depends; it transcribes
+  `voice-zh.wav` correctly. `build-voice-deb.sh` now refuses a non-portable binary on all
+  three checks and defaults to the portable build. Voice .deb rebuilt: 444,941,208 bytes,
+  portability check printed ok during the build.
+- **Main .deb rebuilt** (69,367,642 bytes; check-package ok incl. notices) and installed:
+  `nihao` → 你好 committed, clipboard readback 你好 (`shots/round15-01/02`; the first keys
+  during cold deployment pass through as Latin, composition engages once deployment lands);
+  Quick cold start after `scheme quick5` + wiped Rime dir: `ab` → 明 committed
+  (`round15-03/04`); `@improve` end to end against the stub (key in the keyring, stub log
+  model `stub-1`, `stream: true`, `authorization_present: true`), clipboard readback
+  今天天气晴朗，正是出门走走的好时候。 character-for-character (`round15-05/06/07`, the
+  `drive-ai.sh` flow); uninstall `dpkg -r`: 133/146 paths gone, 13 remain (12 shared
+  directories + the reminders conffile, which now carries `TryExec`), `dpkg -P` removes the
+  conffile; the package was then reinstalled.
+- **Not verified here**: ghost-text commit behaviour in Firefox/Chromium (PREEDIT_CLEAR
+  ordering is in; no browser session on this VM), Wayland/GNOME focus behaviour on a real
+  compositor, a locked keyring's unlock prompt on a real desktop, the microphone path, and
+  any cloud AI endpoint — the same external gates as before, stated on the PR replies.
+- Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: these were bug fixes inside items whose
+  ◐ reasons (cloud endpoint, microphone, Wayland, XIM) still stand; no item was promoted
+  without evidence. Nothing in Core or the macOS shell was touched.

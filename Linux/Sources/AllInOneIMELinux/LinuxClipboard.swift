@@ -88,32 +88,32 @@ public enum LinuxClipboard {
     }
 
     private static var writeTextTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-copy", arguments: [])],
-              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-selection", "clipboard"]),
-                    Tool(path: "/usr/bin/xsel", arguments: ["--clipboard", "--input"])])
+        tools(wayland: [Tool(path: LinuxOpen.toolPath("wl-copy"), arguments: [])],
+              x11: [Tool(path: LinuxOpen.toolPath("xclip"), arguments: ["-selection", "clipboard"]),
+                    Tool(path: LinuxOpen.toolPath("xsel"), arguments: ["--clipboard", "--input"])])
     }
 
     private static var writeImageTools: [Tool] {
         // No xsel: it cannot name a type, so a PNG fed to it lands as text and the paste is
         // garbage — reported as no tool instead of a false success.
-        tools(wayland: [Tool(path: "/usr/bin/wl-copy", arguments: ["--type", "image/png"])],
-              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-selection", "clipboard", "-t", "image/png"])])
+        tools(wayland: [Tool(path: LinuxOpen.toolPath("wl-copy"), arguments: ["--type", "image/png"])],
+              x11: [Tool(path: LinuxOpen.toolPath("xclip"), arguments: ["-selection", "clipboard", "-t", "image/png"])])
     }
 
     private static func readTextTools(polling: Bool = false) -> [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--no-newline"])], waylandFallback: !polling,
-              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard"]),
-                    Tool(path: "/usr/bin/xsel", arguments: ["--clipboard", "--output"])])
+        tools(wayland: [Tool(path: LinuxOpen.toolPath("wl-paste"), arguments: ["--no-newline"])], waylandFallback: !polling,
+              x11: [Tool(path: LinuxOpen.toolPath("xclip"), arguments: ["-o", "-selection", "clipboard"]),
+                    Tool(path: LinuxOpen.toolPath("xsel"), arguments: ["--clipboard", "--output"])])
     }
 
     private static func readImageTools(polling: Bool = false) -> [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--type", "image/png"])], waylandFallback: !polling,
-              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "image/png"])])
+        tools(wayland: [Tool(path: LinuxOpen.toolPath("wl-paste"), arguments: ["--type", "image/png"])], waylandFallback: !polling,
+              x11: [Tool(path: LinuxOpen.toolPath("xclip"), arguments: ["-o", "-selection", "clipboard", "-t", "image/png"])])
     }
 
     private static func targetTools(polling: Bool = false) -> [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--list-types"])], waylandFallback: !polling,
-              x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "TARGETS"])])
+        tools(wayland: [Tool(path: LinuxOpen.toolPath("wl-paste"), arguments: ["--list-types"])], waylandFallback: !polling,
+              x11: [Tool(path: LinuxOpen.toolPath("xclip"), arguments: ["-o", "-selection", "clipboard", "-t", "TARGETS"])])
     }
 
     /// Whether any tool can read the clipboard here (the history's honest state asks).

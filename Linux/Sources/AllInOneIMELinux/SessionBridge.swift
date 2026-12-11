@@ -183,9 +183,18 @@ public final class SessionBridge: @unchecked Sendable {
     /// one's — a password field's text under an ordinary field's name, or the other way), the
     /// after-key commits, the queued answers and actions, and the ghost and panel state. Called at
     /// every focus change, reset and close, under the lock.
-    private func clearFieldState() {
-        surrounding = nil
-        passwordField = nil
+    ///
+    /// A reset of the field that still holds the focus is the exception (`keepingField`): it is the
+    /// same field, so what it told — the surrounding text, whether it is a password field — stands
+    /// (the client and daemon dedup unchanged tellings, so dropping it left the field unread until
+    /// the text or caret next moved), and the answers already queued for the session stand too: a
+    /// timer that fired or a task's last update is not the composition's to drop, and the session
+    /// itself drops what its cancel made stale (a clipboard answer, a cancelled dictation's end).
+    private func clearFieldState(keepingField: Bool = false) {
+        if !keepingField {
+            surrounding = nil
+            passwordField = nil
+        }
         pendingSurrounding = nil
         pendingPasswordField = nil
         pendingSurroundingGeneration = -1
@@ -193,7 +202,7 @@ public final class SessionBridge: @unchecked Sendable {
         pendingPasswordGeneration = -1
         pendingPasswordAt = nil
         afterKey = []
-        inboxBox.withLock { $0 = [] }
+        if !keepingField { inboxBox.withLock { $0 = [] } }
         actionsBox.withLock { $0 = [] }
         ghostText = nil
         hintsLine = nil
@@ -334,17 +343,19 @@ public final class SessionBridge: @unchecked Sendable {
     }
 
     /// IBus's reset: the composition is dropped, as the session's `cancel` drops it. The field keeps the
-    /// focus, so a type-out is settled (its rest in at once), not dropped. What the field told is
-    /// dropped with the composition — the client tells its text anew before the next key, and the C
-    /// side tells again the content type the client set for this focus, where it set one — so a
-    /// telling from before the reset is never read as the field's now.
+    /// focus, so a type-out is settled (its rest in at once), not dropped, and what the field told
+    /// stands (`clearFieldState(keepingField:)`): the same field's selection and password state are
+    /// not lost to a click or a caret move that changed neither, which no unchanged telling would
+    /// restore. The C side also asks for the surrounding text anew and tells again the content type
+    /// the client actually set for this focus — never a cached default, so an untold field stays
+    /// untold and unread. A reset with no focus held is no field's: everything goes, as before.
     public func reset() {
         lock.lock()
         defer { lock.unlock() }
         guard !isClosed else { return }
         apply(session.handle(.cancel).outputs)
         interruptTypeOut()
-        clearFieldState()
+        clearFieldState(keepingField: focused)
     }
 
     /// A key went down (or up) in the field: whether the session took it (false: IBus lets the application have it).

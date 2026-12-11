@@ -71,6 +71,34 @@ static int aioime_x_io_error_handler(Display *display) {
  * taken as a window, and the error flag after a sync — X errors are asynchronous, so without the
  * sync a BadWindow would surface inside some later, unrelated X call. Any failure answers NULL
  * and drops the connection, so a stale Display is never read from twice. */
+/* Whether an X window carries `_NET_WM_STATE_FOCUSED`: in a Wayland session, what tells an
+ * XWayland window actually being typed into from the stale `_NET_ACTIVE_WINDOW` a native Wayland
+ * focus leaves behind (`aioime_active_window_trusted`). Read under the caller's error handlers. */
+static gboolean aioime_window_focused(Display *display, Window window) {
+    Atom state = XInternAtom(display, "_NET_WM_STATE", True);
+    Atom focused = XInternAtom(display, "_NET_WM_STATE_FOCUSED", True);
+    XSync(display, False);
+    if (state == None || focused == None || aioime_x_error)
+        return FALSE;
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *property = NULL;
+    Status status = XGetWindowProperty(display, window, state, 0, 64, False, XA_ATOM, &type, &format,
+                                       &count, &after, &property);
+    XSync(display, False);
+    gboolean found = FALSE;
+    if (status == Success && !aioime_x_error && type == XA_ATOM && format == 32 && property) {
+        Atom *atoms = (Atom *)property;
+        for (unsigned long index = 0; index < count; index++)
+            if (atoms[index] == focused)
+                found = TRUE;
+    }
+    if (property)
+        XFree(property);
+    return found;
+}
+
 static char *aioime_active_app(void) {
     static Display *display = NULL;
     /* Volatile: these are assigned after the setjmp and read on the longjmp path,
@@ -129,7 +157,15 @@ static char *aioime_active_app(void) {
         Window window = None;
         if (status == Success && !aioime_x_error && type == XA_WINDOW && format == 32 && count >= 1 && data)
             window = *(Window *)data;
-        if (window != None) {
+        /* In a Wayland session the active window names an X11 window only, and may be stale
+         * while a native Wayland app is focused: trusted there only with the focused state, so
+         * an XWayland app keeps its identity and a stale name answers unnamed (the wrong app's
+         * per-app settings are worse than none). Plain X11 is trusted as before. */
+        const char *wayland = getenv("WAYLAND_DISPLAY");
+        gboolean wayland_session = wayland && wayland[0];
+        if (window != None &&
+            aioime_active_window_trusted(wayland_session,
+                                         wayland_session && aioime_window_focused(display, window))) {
             XClassHint hint = {0};
             if (XGetClassHint(display, window, &hint)) {
                 /* Taken into the volatile holders at once: a jump in the sync
@@ -215,6 +251,9 @@ struct _AioimeEngine {
      * carried into a following focus-in that arrives with no focus-out between
      * (the next field then starts unknown, as it should). */
     AioimeWakeToken *wake_token;
+    /* Autocomplete's ghost is the preedit now: taken down before a focus-out or reset is
+     * forwarded, so nothing of it is left for the client to commit as the field goes. */
+    gboolean ghost_shown;
     gboolean focused;
     gboolean content_type_fresh;
 };
@@ -280,7 +319,13 @@ static void cb_preedit(void *userdata, const char *text, int32_t cursor, int32_t
         else
             ibus_text_append_attribute(preedit, IBUS_ATTR_TYPE_UNDERLINE, IBUS_ATTR_UNDERLINE_SINGLE, 0, -1);
     }
-    ibus_engine_update_preedit_text(IBUS_ENGINE(engine), preedit, cursor > 0 ? (guint)cursor : 0, visible != 0);
+    engine->ghost_shown = ghost && visible && text && text[0];
+    /* The ghost is a suggestion the user never accepted: `IBUS_ENGINE_PREEDIT_CLEAR`, so a client
+     * that settles its composition as the field loses focus (Firefox, Chromium) clears it instead
+     * of committing it into the field. The panel's own preedit keeps the committing mode it had. */
+    ibus_engine_update_preedit_text_with_mode(IBUS_ENGINE(engine), preedit,
+                                              cursor > 0 ? (guint)cursor : 0, visible != 0,
+                                              ghost ? IBUS_ENGINE_PREEDIT_CLEAR : IBUS_ENGINE_PREEDIT_COMMIT);
 }
 
 static void cb_candidates(void *userdata, const char *const *texts, const char *const *comments, int32_t count,
@@ -301,8 +346,12 @@ static void cb_candidates(void *userdata, const char *const *texts, const char *
          * dereference of NULL in `ibus_text_new_from_string`. */
         ibus_lookup_table_append_candidate(engine->table,
                                            ibus_text_new_from_string(texts[index] ? texts[index] : ""));
-    if (highlighted >= 0 && highlighted < count)
-        ibus_lookup_table_set_cursor_pos(engine->table, (guint)highlighted);
+    /* The cursor is the highlighted row, reset every update: left where a longer list put it, it
+     * would name the wrong page for the next click (`on_candidate_clicked` reads the page from
+     * it). No highlighted row: the first page, as a panel with no choice shows. */
+    if (count > 0) /* libibus asserts cursor_pos < len: an empty table takes no cursor */
+        ibus_lookup_table_set_cursor_pos(engine->table,
+                                         highlighted >= 0 && highlighted < count ? (guint)highlighted : 0);
     ibus_engine_update_lookup_table(IBUS_ENGINE(engine), engine->table, visible != 0);
 }
 
@@ -431,10 +480,30 @@ static void aioime_focus_in(IBusEngine *ibus_engine) {
         engine->content_type_fresh = FALSE;
     }
     IBUS_ENGINE_CLASS(aioime_engine_parent_class)->focus_in(ibus_engine);
+    /* The surrounding text asked for anew: switching back to a field whose text and caret never
+     * changed, the client library and daemon dedup their telling, so without asking, the bridge
+     * starts the focus with no selection to read. The client answers with the field it has now —
+     * never the previous field's text, which is why this asks instead of re-forwarding a cache.
+     * (The content type has no such asking: an untold field stays untold, as it must.) */
+    if (!aioime_disposing(engine))
+        ibus_engine_get_surrounding_text(ibus_engine, NULL, NULL, NULL);
+}
+
+/* The ghost taken down before the bridge hears of the focus going or the reset: its preedit is
+ * cleared (never committed) first, so no client settles it into the field while the bridge's own
+ * answers to the blur or cancel are still going in. The bridge clears it again in its own state;
+ * a second empty preedit is nothing. */
+static void aioime_clear_ghost(AioimeEngine *engine) {
+    if (!engine->ghost_shown)
+        return;
+    engine->ghost_shown = FALSE;
+    ibus_engine_update_preedit_text_with_mode(IBUS_ENGINE(engine), ibus_text_new_from_string(""), 0, FALSE,
+                                              IBUS_ENGINE_PREEDIT_CLEAR);
 }
 
 static void aioime_focus_out(IBusEngine *ibus_engine) {
     AioimeEngine *engine = AIOIME_ENGINE(ibus_engine);
+    aioime_clear_ghost(engine);
     void *bridge = aioime_bridge_if_live(engine);
     if (bridge) {
         g_object_ref(engine);
@@ -450,6 +519,7 @@ static void aioime_focus_out(IBusEngine *ibus_engine) {
 
 static void aioime_reset(IBusEngine *ibus_engine) {
     AioimeEngine *engine = AIOIME_ENGINE(ibus_engine);
+    aioime_clear_ghost(engine);
     void *bridge = aioime_bridge_if_live(engine);
     if (bridge) {
         g_object_ref(engine);
@@ -461,6 +531,11 @@ static void aioime_reset(IBusEngine *ibus_engine) {
         g_object_unref(engine);
     }
     IBUS_ENGINE_CLASS(aioime_engine_parent_class)->reset(ibus_engine);
+    /* And the surrounding text asked for anew, as at a focus: a reset that moved the caret is
+     * told of it by the answer, and one that changed nothing still leaves the bridge the text
+     * it kept across the reset (the same field, the same selection). */
+    if (!aioime_disposing(engine))
+        ibus_engine_get_surrounding_text(ibus_engine, NULL, NULL, NULL);
 }
 
 /* The engine will use surrounding text. The asking is the construct-time `active-surrounding-text`
@@ -529,20 +604,17 @@ static void on_candidate_clicked(IBusEngine *ibus_engine, guint index, guint but
      * the page shown is the one holding the table's cursor (set to the highlighted row in cb_candidates).
      * The bridge numbers rows across the whole list, so the page's first row is added back here; without
      * it a click on page 2 (clipboard history past 10 rows) picked a row from page 1. */
-    guint absolute = index;
+    int32_t row = (int32_t)index;
     if (engine->table) {
-        guint page_size = ibus_lookup_table_get_page_size(engine->table);
-        guint cursor = ibus_lookup_table_get_cursor_pos(engine->table);
-        if (page_size > 0 && index < page_size)
-            absolute = (cursor / page_size) * page_size + index;
-        guint rows = ibus_lookup_table_get_number_of_candidates(engine->table);
-        if (absolute >= rows) {
+        row = aioime_candidate_absolute_row(index, ibus_lookup_table_get_page_size(engine->table),
+                                            ibus_lookup_table_get_cursor_pos(engine->table),
+                                            ibus_lookup_table_get_number_of_candidates(engine->table));
+        if (row < 0) {
             g_object_unref(engine);
             return; /* a click past the end of the list: nothing to pick */
         }
     }
     /* Button 3 is a right-click: on the Mac it deletes the row's candidate where a click picks it. */
-    int32_t row = absolute > INT32_MAX ? INT32_MAX : (int32_t)absolute;
     if (button == 3)
         aioime_engine_candidate_deleted(bridge, row);
     else
@@ -551,6 +623,29 @@ static void on_candidate_clicked(IBusEngine *ibus_engine, guint index, guint but
         aioime_engine_flush_after_key(bridge);
     g_object_unref(engine);
 }
+
+/* The panel's page and cursor buttons. They are the keyboard's own keys sent to the session —
+ * Page Up/Down, ↑, ↓ — so the core moves its highlighted row exactly as it does for those keys,
+ * and the next candidate update puts the table's cursor (and the page shown, and the page a
+ * click is read against) where the core put it. Moving the lookup table's cursor alone, as the
+ * parent class would, would be overwritten by that update and leave the click's page a guess.
+ * The parent handlers are therefore not called. */
+static void aioime_panel_key(IBusEngine *ibus_engine, guint keyval) {
+    AioimeEngine *engine = AIOIME_ENGINE(ibus_engine);
+    void *bridge = aioime_bridge_if_live(engine);
+    if (!bridge)
+        return;
+    g_object_ref(engine);
+    aioime_engine_key(bridge, keyval, 0, 0, "");
+    if (aioime_bridge_still(engine, bridge))
+        aioime_engine_flush_after_key(bridge);
+    g_object_unref(engine);
+}
+
+static void aioime_page_up(IBusEngine *ibus_engine) { aioime_panel_key(ibus_engine, 0xFF55); }     /* Prior */
+static void aioime_page_down(IBusEngine *ibus_engine) { aioime_panel_key(ibus_engine, 0xFF56); }   /* Next */
+static void aioime_cursor_up(IBusEngine *ibus_engine) { aioime_panel_key(ibus_engine, 0xFF52); }   /* Up */
+static void aioime_cursor_down(IBusEngine *ibus_engine) { aioime_panel_key(ibus_engine, 0xFF54); } /* Down */
 
 static void aioime_engine_dispose(GObject *object) {
     AioimeEngine *engine = AIOIME_ENGINE(object);
@@ -626,4 +721,8 @@ static void aioime_engine_class_init(AioimeEngineClass *klass) {
     IBUS_ENGINE_CLASS(klass)->enable = aioime_enable;
     IBUS_ENGINE_CLASS(klass)->set_surrounding_text = aioime_set_surrounding_text;
     IBUS_ENGINE_CLASS(klass)->set_content_type = aioime_set_content_type;
+    IBUS_ENGINE_CLASS(klass)->page_up = aioime_page_up;
+    IBUS_ENGINE_CLASS(klass)->page_down = aioime_page_down;
+    IBUS_ENGINE_CLASS(klass)->cursor_up = aioime_cursor_up;
+    IBUS_ENGINE_CLASS(klass)->cursor_down = aioime_cursor_down;
 }

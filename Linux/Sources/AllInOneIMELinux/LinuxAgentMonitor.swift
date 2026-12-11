@@ -210,8 +210,15 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
         else { return false }
         let arguments = cmdline.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
         guard let program = arguments.first else { return false }
-        return (program as NSString).lastPathComponent == "claude"
-            || arguments.contains { ($0 as NSString).lastPathComponent == "claude" }
+        // The program itself, or an interpreter running it (`node /path/claude …`,
+        // how an npm-installed Claude Code starts) — never any later argument:
+        // `vim ~/notes/claude` is an editor with a file open, not a session, and
+        // a reused pid must not be attached to on that evidence.
+        if (program as NSString).lastPathComponent == "claude" { return true }
+        let interpreters: Set<String> = ["node", "nodejs", "bun", "deno"]
+        guard interpreters.contains((program as NSString).lastPathComponent),
+              arguments.count > 1 else { return false }
+        return (arguments[1] as NSString).lastPathComponent == "claude"
     }
 
     /// The state under its lock, in one call: the monitor's async work (`list`, a poll) goes through
@@ -331,9 +338,7 @@ public final class LinuxAgentMonitor: @unchecked Sendable {
         }
         let current = locked { watch }
         guard let data = try? JSONEncoder().encode(current) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
+        LinuxPrivateFiles.ensurePrivateDirectory(file.deletingLastPathComponent())
         do {
             try Platform.current.files.writePrivate(data, to: file, stagingIn: nil)
         } catch {

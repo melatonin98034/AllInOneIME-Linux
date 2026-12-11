@@ -529,7 +529,7 @@ zh-pinyin 1.0.0 pack contains no Quick data (Core's comments put it in 1.1.0, un
 data is staged from the same upstreams the pack is built from — and now also ships in the `.deb`'s
 shared rime folder — the installed pack winning where it has the file.
 
-**Tests.** The Linux package's suite is the count `swift test` reports on this tree (227 tests at round 14's end, 188 at
+**Tests.** The Linux package's suite is the count `swift test` reports on this tree (256 tests at round 15's end (the PR #1 review-fix pass), 227 at round 14's end, 188 at
 the review-fix pass's end: the 151 the first four batches left, plus the later batches'
 regressions; the old 65/65 and 82 figures in acceptance rounds are those rounds' counts, not
 today's). File-size debt (AGENTS.md rule 8, 400 lines of code): `SessionBridge.swift` (one state

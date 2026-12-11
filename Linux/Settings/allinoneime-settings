@@ -201,6 +201,15 @@ def translate_tree(widget, to_chinese=True):
                     if row.path[0] in originals:
                         row[0] = originals[row.path[0]]
                 del widget._aioime_combo_originals
+    if isinstance(widget, Gtk.Notebook):
+        # A notebook's tab (and menu) labels aren't among its children —
+        # `get_children()` returns the pages only — so without this the tab
+        # names stay in English in the Chinese interface.
+        for index in range(widget.get_n_pages()):
+            page = widget.get_nth_page(index)
+            for label in (widget.get_tab_label(page), widget.get_menu_label(page)):
+                if label is not None:
+                    translate_tree(label, to_chinese)
     get_children = getattr(widget, "get_children", None)
     if get_children:
         for child in get_children():
@@ -449,7 +458,9 @@ class SettingsWindow(Gtk.Window):
         self.data = normalize_data({})
         self.chinese = False
         self._refreshing = False
-        self._refresh_again = False
+        # A refresh asked for while one is running, queued: None (nothing
+        # queued), "all", or the set of pages to refill.
+        self._refresh_pending = None
         self.set_default_size(660, 580)
         self.connect("destroy", Gtk.main_quit)
 
@@ -476,6 +487,11 @@ class SettingsWindow(Gtk.Window):
         box.pack_start(notebook, True, True, 0)
         box.pack_start(self.status, False, False, 0)
         self.add(box)
+        # A later launch that finds this window already open asks it, through
+        # a request file beside the single-instance lock, to present itself
+        # (and switch page, where the launch named one) — see
+        # `signal_running_instance`. Poll for it while the window lives.
+        GLib.timeout_add(400, self._poll_instance_request)
         self.refresh()
         self.maybe_first_run()
 
@@ -506,8 +522,31 @@ class SettingsWindow(Gtk.Window):
     def open_first_run(self):
         here = os.path.dirname(os.path.realpath(__file__))
         program = os.path.join(here, "allinoneime-firstrun")
-        if os.path.isfile(program):
+        if not os.path.isfile(program):
+            return
+        # Present but not executable (a tree checkout, a packaging slip)
+        # must not take the settings window down with it at startup.
+        if not os.access(program, os.X_OK):
+            self.say("The first-run setup couldn't be started: "
+                     + program + " is not executable.", failed=True)
+            return
+        try:
             subprocess.Popen([program])
+        except OSError as error:
+            self.say("The first-run setup couldn't be started: " + str(error),
+                     failed=True)
+
+    def _poll_instance_request(self):
+        """A second launch's request (see `signal_running_instance`): bring
+        this window to the front, switching to the page it named, if any.
+        Returns True to keep polling for the window's whole life."""
+        page = take_instance_request()
+        if page is not None:
+            if page in PAGES:
+                self.notebook.set_current_page(PAGES.index(page))
+            self.deiconify()
+            self.present()
+        return True
 
     # -- the tool ---------------------------------------------------------
 
@@ -532,9 +571,10 @@ class SettingsWindow(Gtk.Window):
                 GLib.idle_add(lambda: done(*result) or False)
         threading.Thread(target=work, daemon=True).start()
 
-    def run_long(self, args, done):
-        """`run_async` with the network's patience (120 s)."""
-        self.run_async(args, done=done, timeout=120)
+    def run_long(self, args, done, timeout=120):
+        """`run_async` with the network's patience (120 s, or the caller's
+        longer bound where the tool itself waits longer)."""
+        self.run_async(args, done=done, timeout=timeout)
 
     @staticmethod
     def step_label(args):
@@ -572,9 +612,12 @@ class SettingsWindow(Gtk.Window):
             GLib.idle_add(lambda: done(True, completed, None, "") or False)
         threading.Thread(target=work, daemon=True).start()
 
-    def save_steps(self, steps, success="Saved — takes effect without restarting."):
+    def save_steps(self, steps, success="Saved — takes effect without restarting.",
+                   page=None):
         """The common save: run the steps, say what happened (partly, where it was),
-        and refresh from the config as it now stands either way."""
+        and refresh from the config as it now stands either way. Only the
+        saved page is refilled (`page`): refilling every page would silently
+        throw away unsaved edits the user has made on the others."""
         def done(ok, completed, failed_args, err):
             if ok:
                 self.say(success)
@@ -587,7 +630,7 @@ class SettingsWindow(Gtk.Window):
             else:
                 self.say("{} failed: {}. Nothing was saved.".format(
                     self.step_label(failed_args), err), failed=True)
-            self.refresh()
+            self.refresh(pages=[page] if page else None)
             return False
         self.steps_async(steps, done)
 
@@ -607,12 +650,19 @@ class SettingsWindow(Gtk.Window):
     def say(self, message, failed=False):
         self.status.set_text(("⚠ " if failed else "") + message)
 
-    def refresh(self):
-        """Re-read the dump off the UI thread and refill the pages. A dump that fails,
-        isn't JSON, or is missing keys shows what can be shown (`normalize_data`) and
-        says the rest — it never crashes the window or blanks the settings."""
+    def refresh(self, pages=None):
+        """Re-read the dump off the UI thread and refill the pages — all of
+        them (`pages=None`, at startup), or only the ones named, so a save
+        on one page never discards unsaved edits on another. The data is
+        re-read either way. A dump that fails, isn't JSON, or is missing
+        keys shows what can be shown (`normalize_data`) and says the rest —
+        it never crashes the window or blanks the settings."""
         if self._refreshing:
-            self._refresh_again = True
+            if pages is None:
+                self._refresh_pending = "all"
+            elif self._refresh_pending != "all":
+                pending = self._refresh_pending or set()
+                self._refresh_pending = pending | set(pages)
             return
         self._refreshing = True
 
@@ -633,18 +683,24 @@ class SettingsWindow(Gtk.Window):
                                  "unexpected; showing defaults where it had no values.",
                                  failed=True)
                     self.data = normalize_data(raw)
-                    for fill in (self.fill_ai, self.fill_general, self.fill_dictionary,
-                                 self.fill_commands, self.fill_week, self.fill_more,
-                                 self.fill_about):
+                    fills = {"ai": self.fill_ai, "general": self.fill_general,
+                             "dictionary": self.fill_dictionary,
+                             "commands": self.fill_commands, "week": self.fill_week,
+                             "more": self.fill_more, "about": self.fill_about}
+                    chosen = ([fills[name] for name in PAGES]
+                              if pages is None
+                              else [fills[name] for name in PAGES if name in pages])
+                    for fill in chosen:
                         try:
                             fill()
                         except Exception as error:  # one page's gap must not take the rest
                             self.say("A settings page couldn't be shown: " + str(error),
                                      failed=True)
                     self.apply_language()
-            if self._refresh_again:
-                self._refresh_again = False
-                self.refresh()
+            if self._refresh_pending is not None:
+                pending = self._refresh_pending
+                self._refresh_pending = None
+                self.refresh(pages=None if pending == "all" else pending)
             return False
         self.run_async(["dump"], done=done)
 
@@ -789,13 +845,15 @@ class SettingsWindow(Gtk.Window):
                     "Not tested: {} failed ({}){}.".format(
                         self.step_label(failed_args), err, landed))
                 return False
-            self.refresh()
+            self.refresh(pages=["ai"])
 
             def done(ok, out, err):
                 self.test_button.set_sensitive(True)
                 self.test_result.set_text(out or err or "No answer")
                 return False
-            self.run_long(["test-connection"], done)
+            # The tool waits up to 300 s for the provider; give it room to
+            # say so itself instead of being cut off at 120 s.
+            self.run_long(["test-connection"], done, timeout=320)
             return False
         self.steps_async(steps, saved)
 
@@ -875,7 +933,7 @@ class SettingsWindow(Gtk.Window):
                 # field to retry, not lost.
                 self.key_entry.set_text("")
                 self.say(out)
-                self.refresh()
+                self.refresh(pages=["ai"])
             else:
                 self.say(err or out, failed=True)
             return False
@@ -890,7 +948,7 @@ class SettingsWindow(Gtk.Window):
         def done(ok, out, err):
             if ok:
                 self.say(out)
-                self.refresh()
+                self.refresh(pages=["ai"])
             else:
                 self.say(err or out, failed=True)
             return False
@@ -922,7 +980,9 @@ class SettingsWindow(Gtk.Window):
             # redacted text must never be written back over the real address). Emptied,
             # it clears; edited, the full new address is sent and validated by the tool.
             if base != entry["baseURL"]:
-                steps.append(["base-url-for", edit, base])
+                # On stdin, never argv: the path can carry a gateway
+                # token, and argv is readable in /proc by other users.
+                steps.append((["base-url-for", edit, "-"], base))
         profile = (self.aws_profile_combo.get_active_text() or "").strip()
         if profile != (self.data.get("awsProfile") or "default"):
             if not profile:
@@ -941,7 +1001,7 @@ class SettingsWindow(Gtk.Window):
     def on_save_ai(self, _button):
         steps = self.ai_steps()
         if steps is not None:
-            self.save_steps(steps)
+            self.save_steps(steps, page="ai")
 
     # -- General page -------------------------------------------------------
 
@@ -1036,6 +1096,31 @@ class SettingsWindow(Gtk.Window):
         page.pack_start(save, False, False, 0)
         return scroll
 
+    def language_name(self, language):
+        """An input language's name in the interface language in force
+        (the dump carries both names; Chinese/English only, as the rest
+        of the Linux interface), falling back to the older dump's one
+        name, then the code."""
+        key = "nameZh" if self.language() == "zh" else "nameEn"
+        return language.get(key) or language.get("name") or language["code"]
+
+    def fill_start_input(self, preferred=None):
+        """The "Start input" combo: the checked input languages only —
+        offering an unchecked one would save a choice the core resets
+        to the first checked language on its next load, silently. The
+        preferred choice stands where it is still checked."""
+        checked = [code for code, check in getattr(self, "language_checks", {}).items()
+                   if check.get_active()]
+        if not checked:
+            checked = list(self.data["inputLanguages"])
+        names = {lang["code"]: self.language_name(lang)
+                 for lang in self.data["languages"]}
+        self.default_combo.remove_all()
+        for code in checked:
+            self.default_combo.append(code, names.get(code, code))
+        self.default_combo.set_active_id(
+            preferred if preferred in checked else (checked[0] if checked else None))
+
     def fill_general(self):
         data = self.data
         self.trigger_combo.remove_all()
@@ -1043,24 +1128,25 @@ class SettingsWindow(Gtk.Window):
             self.trigger_combo.append(symbol, symbol)
         self.trigger_combo.set_active_id(data["trigger"])
 
-        self.default_combo.remove_all()
-        for language in data["languages"]:
-            self.default_combo.append(language["code"], language.get("name") or language["code"])
-        self.default_combo.set_active_id(data["defaultInput"])
-
         for child in self.language_box.get_children():
             self.language_box.remove(child)
         self.language_checks = {}
         ordered = data["inputLanguages"] + [
             lang["code"] for lang in data["languages"] if lang["code"] not in data["inputLanguages"]
         ]
-        names = {lang["code"]: lang.get("name") or lang["code"] for lang in data["languages"]}
+        names = {lang["code"]: self.language_name(lang) for lang in data["languages"]}
         for code in ordered:
             check = Gtk.CheckButton(label="{} ({})".format(names.get(code, code), code))
             check.set_active(code in data["inputLanguages"])
+            # Checking/unchecking a language re-offers the start input
+            # from the checked set at once, keeping the current pick
+            # where it is still among them.
+            check.connect("toggled", lambda _c: self.fill_start_input(
+                self.default_combo.get_active_id()))
             self.language_checks[code] = check
             self.language_box.pack_start(check, False, False, 0)
         self.language_box.show_all()
+        self.fill_start_input(data["defaultInput"])
 
         self.fill_ui_language()
 
@@ -1196,6 +1282,13 @@ class SettingsWindow(Gtk.Window):
                 self.fill_ui_language()
                 return False
             self.data["uiLanguage"] = picked
+            # The language names follow the interface language at once,
+            # in place: the checked set and the start-input pick stand.
+            names = {lang["code"]: self.language_name(lang)
+                     for lang in self.data["languages"]}
+            for code, check in getattr(self, "language_checks", {}).items():
+                check.set_label("{} ({})".format(names.get(code, code), code))
+            self.fill_start_input(self.default_combo.get_active_id())
             # The window re-dresses itself in the new language either way (back to
             # English included); the panels follow the same setting at once.
             self.apply_language()
@@ -1210,6 +1303,10 @@ class SettingsWindow(Gtk.Window):
             return
         if not self.trigger_combo.get_active_id() or not self.default_combo.get_active_id():
             self.say("Choose the Magic Key and the start input first.", failed=True)
+            return
+        if self.default_combo.get_active_id() not in chosen:
+            self.say("The start input must be one of the checked input languages.",
+                     failed=True)
             return
         output = [code for code, check in self.output_checks.items() if check.get_active()]
         if not output:
@@ -1242,7 +1339,7 @@ class SettingsWindow(Gtk.Window):
         # preset over it. Picking a preset is the change.
         if self.action_key_combo.get_active_id() != "shortcut":
             steps.append(["action-key", self.action_key_combo.get_active_id()])
-        self.save_steps(steps)
+        self.save_steps(steps, page="general")
 
 
     # -- Dictionary page ----------------------------------------------------
@@ -1393,7 +1490,7 @@ class SettingsWindow(Gtk.Window):
             if ok:
                 self.english_entry.set_text("")
                 self.say("English word(s) added.")
-                self.refresh()
+                self.refresh(pages=["dictionary"])
         self.step_async(["english-word-add", "-"], done, stdin_text=text)
 
     def on_remove_english_word(self, _button):
@@ -1406,7 +1503,7 @@ class SettingsWindow(Gtk.Window):
         def done(ok):
             if ok:
                 self.say("English word removed.")
-                self.refresh()
+                self.refresh(pages=["dictionary"])
         self.step_async(["english-word-remove", model[tree_iter][0]], done)
 
     def on_restore_candidate(self, _button):
@@ -1419,7 +1516,7 @@ class SettingsWindow(Gtk.Window):
         def done(ok):
             if ok:
                 self.say("Candidate restored; it comes up among the candidates again.")
-                self.refresh()
+                self.refresh(pages=["dictionary"])
         self.step_async(["removed-candidate-restore", model[tree_iter][0]], done)
 
     def on_add_entry(self, _button):
@@ -1437,7 +1534,7 @@ class SettingsWindow(Gtk.Window):
                 self.entry_code.set_text("")
                 self.entry_weight.set_text("")
                 self.say("Entry saved. It is a candidate once the dictionary redeploys.")
-                self.refresh()
+                self.refresh(pages=["dictionary"])
         self.step_async(args, done)
 
     def on_remove_entry(self, _button):
@@ -1451,7 +1548,7 @@ class SettingsWindow(Gtk.Window):
         def done(ok):
             if ok:
                 self.say("Entry removed. It leaves the candidates once the dictionary redeploys.")
-                self.refresh()
+                self.refresh(pages=["dictionary"])
         self.step_async(["userdict-remove", text, code], done)
 
     # -- shared small pieces ---------------------------------------------
@@ -1734,7 +1831,7 @@ class SettingsWindow(Gtk.Window):
             if error:
                 self.say("Command not saved: " + error, failed=True)
             elif command is not None:
-                self.save_steps([(["command-set"], json.dumps(command))])
+                self.save_steps([(["command-set"], json.dumps(command))], page="commands")
         dialog.destroy()
 
     def on_edit_command(self, _button, command):
@@ -1744,14 +1841,15 @@ class SettingsWindow(Gtk.Window):
             if error:
                 self.say("Command not saved: " + error, failed=True)
             elif edited is not None:
-                self.save_steps([(["command-set", command["name"]], json.dumps(edited))])
+                self.save_steps([(["command-set", command["name"]], json.dumps(edited))],
+                                page="commands")
         dialog.destroy()
 
     def on_delete_command(self, _button, name):
         def done(ok):
             if ok:
                 self.say("Removed " + name + ".")
-                self.refresh()
+                self.refresh(pages=["commands"])
         self.step_async(["command-delete", name], done)
 
     def on_delete_refused(self, _button, refused_id):
@@ -1763,7 +1861,7 @@ class SettingsWindow(Gtk.Window):
         def done(ok):
             if ok:
                 self.say("Removed the unreadable entry.")
-                self.refresh()
+                self.refresh(pages=["commands"])
         self.step_async(["refused-delete", refused_id], done)
 
     def on_save_agent(self, _button):
@@ -1777,12 +1875,15 @@ class SettingsWindow(Gtk.Window):
             if not line:
                 self.say("The custom agent command can't be empty.", failed=True)
                 return
-            steps.append(["agent-command", line])
+            # On stdin, never argv: a command line can carry a token, and
+            # argv is readable by other local users in /proc.
+            steps.append((["agent-command", "-"], line))
         steps.append(["claude-background", "on" if self.claude_bg_switch.get_active() else "off"])
         steps.append(["agent-page-context", "on" if self.agent_page_switch.get_active() else "off"])
-        # The words to hide are sensitive themselves: on stdin, never in the tool's argv.
-        steps.append((["redaction-words", "-"], self.redaction_words.get_text()))
-        self.save_steps(steps)
+        # The redaction words are the More page's to save: writing them
+        # here too would overwrite the saved words with whatever that
+        # field happens to hold, half-finished edits included.
+        self.save_steps(steps, page="commands")
 
     def on_save_notes(self, _button):
         destination = self.notes_combo.get_active_id()
@@ -1800,9 +1901,9 @@ class SettingsWindow(Gtk.Window):
             if not folder:
                 self.say("Choose a folder first.", failed=True)
                 return
-            self.save_steps([["notes-folder", folder]])
+            self.save_steps([["notes-folder", folder]], page="commands")
         else:
-            self.save_steps([["notes-destination", destination]])
+            self.save_steps([["notes-destination", destination]], page="commands")
 
     def on_save_notion_token(self, _button):
         token = self.notion_entry.get_text().strip()
@@ -1815,14 +1916,14 @@ class SettingsWindow(Gtk.Window):
                 # Cleared only once kept, as the API key's field is.
                 self.notion_entry.set_text("")
                 self.say("Notion token kept in the keyring.")
-                self.refresh()
+                self.refresh(pages=["commands"])
         self.step_async(["notion-token", "set"], done, stdin_text=token + "\n")
 
     def on_clear_notion_token(self, _button):
         def done(ok):
             if ok:
                 self.say("Notion token removed.")
-                self.refresh()
+                self.refresh(pages=["commands"])
         self.step_async(["notion-token", "clear"], done)
 
     def on_test_notion_link(self, _button):
@@ -1839,7 +1940,7 @@ class SettingsWindow(Gtk.Window):
                 self.notion_result.set_text(out or err or "No answer")
                 if ok:
                     self.say("Notion link tested; @note saves there now.")
-                    self.refresh()
+                    self.refresh(pages=["commands"])
                 return False
             self.run_long(["notion-resolve", link], done)
 
@@ -1885,14 +1986,14 @@ class SettingsWindow(Gtk.Window):
             if ok:
                 self.folder_entry.set_text("")
                 self.say("Folder added.")
-                self.refresh()
+                self.refresh(pages=["commands"])
         self.step_async(["extension-folder-add", folder], done)
 
     def on_remove_folder(self, _button, folder):
         def done(ok):
             if ok:
                 self.say("Folder removed.")
-                self.refresh()
+                self.refresh(pages=["commands"])
         self.step_async(["extension-folder-remove", folder], done)
 
     # -- Week page ----------------------------------------------------------
@@ -2033,9 +2134,12 @@ class SettingsWindow(Gtk.Window):
         tgrid.attach(self.typeout_switch, 1, 0, 1, 1)
         tgrid.attach(Gtk.Label(label="Characters a second", xalign=0), 0, 1, 1, 1)
         self.typeout_rate = Gtk.SpinButton()
-        self.typeout_rate.set_range(0.2, 100)
+        # The CLI's bounds (`TypeOut.slowestRate`…`fastestRate`): a wider
+        # range here let a rate the tool refuses through, failing the
+        # save half-way with the earlier steps already landed.
+        self.typeout_rate.set_range(1 / 6, 40)
         self.typeout_rate.set_increments(0.5, 5)
-        self.typeout_rate.set_digits(1)
+        self.typeout_rate.set_digits(2)
         tgrid.attach(self.typeout_rate, 1, 1, 1, 1)
         tgrid.attach(Gtk.Label(label="Speed up and slow down (like a person)", xalign=0), 0, 2, 1, 1)
         self.typeout_varies = Gtk.Switch()
@@ -2193,6 +2297,27 @@ class SettingsWindow(Gtk.Window):
         if not self.voice_limit.get_active_id():
             self.say("Choose the hands-free limit first.", failed=True)
             return
+        # Every field checked before any step runs: a value the tool
+        # would refuse must not be found half-way through the save,
+        # with the earlier steps landed and the later ones unattempted.
+        if self.voice_limit.get_active_id() not in [
+                str(m) for m in self.data["voice"]["limitChoices"]]:
+            self.say("Choose the hands-free limit first.", failed=True)
+            return
+        rate = self.typeout_rate.get_value()
+        if not (1 / 6 <= rate <= 40):
+            self.say("Characters a second must be between 1/6 and 40.",
+                     failed=True)
+            return
+        insert = self.suggestions_insert.get_active_id() or "default"
+        if insert != "default" and insert not in self.data["suggestions"]["insertChoices"] \
+                and insert != self.data["suggestions"]["insert"]:
+            self.say("Choose where a suggestion row inserts first.", failed=True)
+            return
+        if any(name not in catalog for name in chosen):
+            self.say("A rewrite style shown isn't one the tool knows; "
+                     "refresh and try again.", failed=True)
+            return
         steps = [
             ["voice", "on" if self.voice_switch.get_active() else "off"],
             ["voice-limit", self.voice_limit.get_active_id()],
@@ -2203,9 +2328,9 @@ class SettingsWindow(Gtk.Window):
             ["install-id", "on" if self.install_id_switch.get_active() else "off"],
             ["remember-questions", "on" if self.remember_switch.get_active() else "off"],
             ["suggestions", "on" if self.suggestions_switch.get_active() else "off"],
-            ["suggestions-insert", self.suggestions_insert.get_active_id() or "default"],
+            ["suggestions-insert", insert],
             ["type-out", "on" if self.typeout_switch.get_active() else "off"],
-            ["type-out-rate", str(self.typeout_rate.get_value())],
+            ["type-out-rate", str(rate)],
             ["type-out-varies", "on" if self.typeout_varies.get_active() else "off"],
             ["type-out-mistakes", "on" if self.typeout_mistakes.get_active() else "off"],
             ["check-updates", "on" if self.updates_switch.get_active() else "off"],
@@ -2215,7 +2340,7 @@ class SettingsWindow(Gtk.Window):
             steps.append(["redaction-detector", key, "on" if check.get_active() else "off"])
         # The words to hide are sensitive themselves: on stdin, never in the tool's argv.
         steps.append((["redaction-words", "-"], self.redaction_words.get_text()))
-        self.save_steps(steps)
+        self.save_steps(steps, page="more")
 
     def on_save_profile(self, _button):
         app = self.profile_app.get_text().strip()
@@ -2226,13 +2351,13 @@ class SettingsWindow(Gtk.Window):
         self.save_steps([
             ["app-profile", app, "no-ai", "on" if self.profile_noai.get_active() else "off"],
             ["app-profile", app, "suggestions-insert", choice],
-        ], success="Saved " + app + "'s profile.")
+        ], success="Saved " + app + "'s profile.", page="more")
 
     def on_delete_profile(self, _button, app):
         def done(ok):
             if ok:
                 self.say("Removed " + app + "'s profile.")
-                self.refresh()
+                self.refresh(pages=["more"])
         self.step_async(["app-profile", app, "delete"], done)
 
     # -- About page -----------------------------------------------------------
@@ -2425,6 +2550,13 @@ class CommandEditor(Gtk.Dialog):
         self.error_label.set_line_wrap(True)
         box.pack_start(self.error_label, False, False, 0)
         self.fill(command)
+        # Whether the user has actually changed the timeout field: the
+        # spin's 1–120 range (the Mac editor's) clamps a saved value
+        # outside it for display, and an untouched field must not write
+        # that clamped value back over the saved one.
+        self._timeout_touched = False
+        self.timeout_spin.connect(
+            "value-changed", lambda _s: setattr(self, "_timeout_touched", True))
         box.show_all()
         self.error_label.hide()
         self.on_type_changed(self.type_combo)
@@ -2453,7 +2585,13 @@ class CommandEditor(Gtk.Dialog):
             body = shlex.join(command.get("argv") or [])
         self.body_view.get_buffer().set_text(body)
         self.stdin_switch.set_active(command.get("stdin") is not None)
-        self.timeout_spin.set_value(command.get("timeoutSeconds") or 10)
+        saved_timeout = command.get("timeoutSeconds")
+        self.timeout_spin.set_value(saved_timeout or 10)
+        if saved_timeout is not None and not (1 <= saved_timeout <= 120):
+            self.timeout_spin.set_tooltip_text(
+                "Saved as {} seconds, outside this field's 1–120 range; "
+                "it is kept as saved unless you change this field.".format(
+                    saved_timeout))
         ascii_value = command.get("ascii")
         self.latin_combo.set_active_id("default" if ascii_value is None else "on" if ascii_value else "off")
         self.prefix_entry.set_text(command.get("prefix") or "")
@@ -2560,6 +2698,15 @@ class CommandEditor(Gtk.Dialog):
         return command, None
 
     def apply_timeout(self, command):
+        # Untouched, the saved value stands exactly as it was — even
+        # outside the spin's 1–120 display range, which would otherwise
+        # silently rewrite it (300 s coming back as 120). `command`
+        # already carries it where the kind is unchanged; where the
+        # kind changed it carries nothing, and the field as shown is
+        # the new command's choice.
+        if not getattr(self, "_timeout_touched", False) \
+                and (self.original or {}).get("type") == command.get("type"):
+            return
         timeout = self.timeout_spin.get_value()
         if timeout != 10:
             command["timeoutSeconds"] = timeout
@@ -2574,6 +2721,70 @@ _instance_lock = None
 _instance_lock_status = None
 
 
+def instance_directory():
+    """Where the single-instance lock (and the request file beside it)
+    lives: the session's runtime directory where there is one, else the
+    config directory — never a predictable name in /tmp. Returns the
+    directory and whether it may need creating."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if runtime and os.path.isdir(runtime):
+        return runtime, False
+    return (os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+        "allinoneime"), True)
+
+
+def instance_request_path():
+    directory, _create = instance_directory()
+    return os.path.join(directory, "allinoneime-settings.request")
+
+
+def signal_running_instance(page):
+    """Asks the already-open settings window to present itself, switching
+    to `page` where the launch named one: a small request file beside
+    the lock, which the open window polls for. Written to a private
+    temporary name and renamed over, so the window never reads half a
+    request and a symlink planted at the name is replaced, not followed."""
+    path = instance_request_path()
+    temporary = "{}.tmp.{}".format(path, os.getpid())
+    try:
+        fd = os.open(temporary,
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write((page if page in PAGES else "") + "\n")
+        os.rename(temporary, path)
+    except OSError as error:
+        print("allinoneime-settings: already open, and it couldn't be "
+              "asked to come forward: " + str(error), file=sys.stderr)
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def take_instance_request():
+    """The pending request from a later launch, consumed: the page it
+    named, "" for present-only, or None where there is no request."""
+    path = instance_request_path()
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        data = os.read(fd, 64) if stat.S_ISREG(info.st_mode) else b""
+    except OSError:
+        data = b""
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    page = data.decode("utf-8", "replace").strip()
+    return page if page in PAGES else ""
+
+
 def acquire_single_instance():
     """One settings window at a time, across launches: a second start stands down
     (the open window is the settings; two saves racing one config file is how a
@@ -2586,13 +2797,8 @@ def acquire_single_instance():
     truncated, and an existing file is tightened to 0600."""
     global _instance_lock, _instance_lock_status
     _instance_lock_status = None
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
-    if runtime and os.path.isdir(runtime):
-        directory = runtime
-    else:
-        directory = os.path.join(
-            os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
-            "allinoneime")
+    directory, create = instance_directory()
+    if create:
         try:
             os.makedirs(directory, mode=0o700, exist_ok=True)
         except OSError as error:
@@ -2648,18 +2854,29 @@ def main():
     if not tool:
         print("allinoneime-settings: allinoneime-config not found", file=sys.stderr)
         return 1
-    if not acquire_single_instance():
-        if _instance_lock_status == "already-open":
-            print("allinoneime-settings: already open", file=sys.stderr)
-            return 0
-        # The lock file was refused (said where it happened): not "already open",
-        # and not a success either.
-        return 1
     page = None
     if "--page" in sys.argv:
         index = sys.argv.index("--page")
         if index + 1 < len(sys.argv):
             page = sys.argv[index + 1]
+    if not acquire_single_instance():
+        if _instance_lock_status == "already-open":
+            # The open window is the settings: ask it to come forward
+            # (on the page named, where one was) instead of doing
+            # nothing — the first-run window's "Open Settings" lands
+            # here, since the settings opened the first-run window.
+            signal_running_instance(page)
+            print("allinoneime-settings: already open", file=sys.stderr)
+            return 0
+        # The lock file was refused (said where it happened): not "already open",
+        # and not a success either.
+        return 1
+    # A request left by a launch whose window has since closed is not
+    # this window's to act on; one arriving from now on is polled for.
+    try:
+        os.unlink(instance_request_path())
+    except OSError:
+        pass
     window = SettingsWindow(tool, page=page)
     window.show_all()
     if page in PAGES:

@@ -123,21 +123,21 @@ built:
 	done
 
 install: $(if $(SUDO_INSTALL),built,all)
-	install -Dm755 $(BUILD)/allinoneime-ibus $(DESTDIR)/usr/libexec/allinoneime-ibus
-	install -Dm644 allinoneime.xml $(DESTDIR)/usr/share/ibus/component/allinoneime.xml
-	rm -rf $(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
-	cp -rL $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle $(DESTDIR)/usr/libexec/
-	chmod -R u=rwX,go=rX $(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
-	install -Dm755 ../.build/$(CONFIG)/allinoneime-config $(DESTDIR)/usr/libexec/allinoneime-config
-	install -Dm755 ../Settings/allinoneime-settings $(DESTDIR)/usr/libexec/allinoneime-settings
-	install -Dm755 ../Settings/allinoneime-firstrun $(DESTDIR)/usr/libexec/allinoneime-firstrun
-	install -Dm644 ../Settings/allinoneime-settings.desktop $(DESTDIR)/usr/share/applications/allinoneime-settings.desktop
-	install -Dm644 allinoneime-reminders.desktop $(DESTDIR)/etc/xdg/autostart/allinoneime-reminders.desktop
+	install -Dm755 "$(BUILD)/allinoneime-ibus" "$(DESTDIR)/usr/libexec/allinoneime-ibus"
+	install -Dm644 allinoneime.xml "$(DESTDIR)/usr/share/ibus/component/allinoneime.xml"
+	rm -rf "$(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle"
+	cp -rL "$(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle" "$(DESTDIR)/usr/libexec/"
+	chmod -R u=rwX,go=rX "$(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle"
+	install -Dm755 ../.build/$(CONFIG)/allinoneime-config "$(DESTDIR)/usr/libexec/allinoneime-config"
+	install -Dm755 ../Settings/allinoneime-settings "$(DESTDIR)/usr/libexec/allinoneime-settings"
+	install -Dm755 ../Settings/allinoneime-firstrun "$(DESTDIR)/usr/libexec/allinoneime-firstrun"
+	install -Dm644 ../Settings/allinoneime-settings.desktop "$(DESTDIR)/usr/share/applications/allinoneime-settings.desktop"
+	install -Dm644 allinoneime-reminders.desktop "$(DESTDIR)/etc/xdg/autostart/allinoneime-reminders.desktop"
 	@if [ -f "$(WHISPER_BUILD)/src/build/bin/whisper-cli" ] && [ -f "$(WHISPER_BUILD)/ggml-small.bin" ]; then \
 		echo "installing voice assets from $(WHISPER_BUILD) to $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice"; \
-		install -d $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice; \
-		install -m 755 "$(WHISPER_BUILD)/src/build/bin/whisper-cli" $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice/whisper-cli; \
-		install -m 644 "$(WHISPER_BUILD)/ggml-small.bin" $(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice/ggml-small.bin; \
+		install -d "$(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice"; \
+		install -m 755 "$(WHISPER_BUILD)/src/build/bin/whisper-cli" "$(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice/whisper-cli"; \
+		install -m 644 "$(WHISPER_BUILD)/ggml-small.bin" "$(DESTDIR)$(VOICE_PREFIX)/share/allinoneime/voice/ggml-small.bin"; \
 	elif [ "$(REQUIRE_VOICE)" = 1 ]; then \
 		echo "error: REQUIRE_VOICE=1 but no whisper.cpp build at WHISPER_BUILD=$(WHISPER_BUILD)" >&2; exit 1; \
 	else \

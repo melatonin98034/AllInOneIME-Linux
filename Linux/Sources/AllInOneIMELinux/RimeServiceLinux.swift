@@ -1,6 +1,9 @@
 import AllInOneIMECore
 import CRimeLinux
 import Foundation
+#if canImport(Glibc)
+import Glibc  // atexit, for librime ended before its static destructors
+#endif
 
 /// Level one on Linux as it is on the Mac: librime (the official 1.16.1, built from its source release with the
 /// release's three plugins — lua, octagram, predict), with rime-ice's data as the shared data and the schemas
@@ -52,6 +55,8 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
     private var redeployPollScheduled = false
     private var redeployAttempts = 0
     private var syncing = false
+    /// `finalize` has run (or is running): librime is ended, nothing may start or take a session.
+    private var finalized = false
     /// Serializes librime's maintenance-shaped work against itself: a sync's
     /// `run_task`s and a deployment's launch never overlap, whatever order the
     /// flags above were claimed in. Held only for launches and the sync's own
@@ -122,7 +127,7 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
     /// for meanwhile is remembered and launched after.
     public func start() {
         lock.lock()
-        guard !started, !starting else { lock.unlock(); return }
+        guard !started, !starting, !finalized else { lock.unlock(); return }
         starting = true
         lock.unlock()
         // The setup itself — preparing the user folder, librime's initialize —
@@ -154,32 +159,29 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
         traits.log_dir = keep(LinuxPaths.rimeUserDir.appendingPathComponent("logs").path)
         api.pointee.setup(&traits)
         api.pointee.initialize(nil)
+        // Ended before the process's static destructors run, as the Mac's `RimeExit` registers:
+        // an `exit()` that never came back through main still joins the deployment and finalizes.
+        _ = Self.endsAtExit
         lock.lock()
         started = true
         deployedSince = Date()
         lock.unlock()
         log("librime \(version) started, deploying in the background")
         LinuxEnglishLoad.shared.begin()
-        launchInitialDeployment(attempt: 0)
+        launchInitialDeployment()
     }
 
-    /// The first deployment, launched — or, where librime refuses `start_maintenance` (and isn't already
-    /// deploying, which is the deployment asked for), retried a bounded number of times rather than lost:
-    /// a refusal that stands is logged, and the service is left started but undeployed, so a later
-    /// redeploy can still be asked for. `starting` clears only here, once the way is settled either way.
-    private func launchInitialDeployment(attempt: Int) {
-        if startMaintenance(fullCheck: false) {
-            finishStarting()
-            return
-        }
-        guard attempt < 40 else {
-            log("librime refused the first deployment's maintenance; pinyin types nothing until a redeploy")
-            finishStarting()
-            return
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.launchInitialDeployment(attempt: attempt + 1)
-        }
+    /// The first deployment, launched — and starting finished either way, at once. Without a full
+    /// check, `start_maintenance` answering false with no deployment running is librime saying
+    /// nothing changed since the last build (the core's own note, `Rime.swift`), which is the
+    /// normal start now that no schema is rewritten on it: read as a refusal and retried, it left
+    /// every engine start with about ten seconds of Latin typing, then a log line that was untrue.
+    /// A deployment actually running is waited for by `isReady`, as before.
+    private func launchInitialDeployment() {
+        let deploying = startMaintenance(fullCheck: false)
+        log(deploying ? "librime deploying in the background"
+                      : "librime up to date; no deployment needed")
+        finishStarting()
     }
 
     private func finishStarting() {
@@ -193,6 +195,9 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
     /// `start_maintenance`, serialized with session operations; true where a deployment is running after
     /// it — launched by this call, or already running (which is what was asked for either way).
     private func startMaintenance(fullCheck: Bool) -> Bool {
+        // Finalized (the process on its way out, a start still in flight on another thread):
+        // librime is ended, and nothing may ask it for maintenance again.
+        if lock.withLock({ finalized }) { return false }
         maintenanceLock.lock()
         defer { maintenanceLock.unlock() }
         sessionLock.lock()
@@ -200,6 +205,36 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
         if api.pointee.is_maintenance_mode() != 0 { return true }
         return api.pointee.start_maintenance(fullCheck ? 1 : 0) != 0
             || api.pointee.is_maintenance_mode() != 0
+    }
+
+    /// Registered once librime is initialized, so it runs before librime's own static destructors
+    /// (handlers run in reverse registration order), as the Mac's `RimeExit` does.
+    private static let endsAtExit: Void = { _ = atexit { RimeServiceLinux.shared.shutdown() } }()
+
+    /// librime ended, once: a sync waited out, the deployment joined, sessions dropped, then
+    /// `finalize` — never left to the static destructors, which take librime apart while its
+    /// deployment thread may still compile and its sessions live (the Mac recorded a SIGABRT from
+    /// a destroyed librime mutex that way; the user dictionary also closes cleanly only here).
+    /// Main calls it after the engines are down (`aioime_rime_finalize`); `atexit` covers an
+    /// exit that never returns through main. A no-op where librime never started. Takes no lock
+    /// across the join: the deployment thread needs none of this service's to finish.
+    public func shutdown() {
+        lock.lock()
+        guard started, !finalized else { lock.unlock(); return }
+        finalized = true
+        lock.unlock()
+        while lock.withLock({ syncing }) { Thread.sleep(forTimeInterval: 0.01) }
+        api.pointee.join_maintenance_thread()
+        sessionLock.lock()
+        lock.lock()
+        generationValue += 1
+        sessionsMadeAtLastDrop = sessionsMade
+        started = false
+        lock.unlock()
+        api.pointee.cleanup_all_sessions()
+        sessionLock.unlock()
+        api.pointee.finalize()
+        log("librime finalized")
     }
 
     /// Blocks until the deployment finishes or the timeout passes. Returns `isReady`. (A caller that can
@@ -231,7 +266,7 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
 
     private func startRequestedRedeploy() {
         lock.lock()
-        guard redeployWanted, !redeployStarting, started, !starting, !syncing else {
+        guard redeployWanted, !redeployStarting, started, !starting, !syncing, !finalized else {
             lock.unlock()
             return
         }
@@ -515,4 +550,11 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
     func log(_ what: String) {
         FileHandle.standardError.write(Data("allinoneime-linux: \(what)\n".utf8))
     }
+}
+
+
+/// Main's way out (`aioime_bridge.h`): librime finalized once the engines are down.
+@_cdecl("aioime_rime_finalize")
+public func aioimeRimeFinalize() {
+    RimeServiceLinux.shared.shutdown()
 }

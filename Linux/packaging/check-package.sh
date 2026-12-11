@@ -30,7 +30,7 @@ grep -q '<license>FSL-1.1-ALv2</license>' "$LINUX/IBus/allinoneime.xml" \
 # and the Makefile must not install a system path the manifest doesn't know (that is how
 # allinoneime-firstrun was stranded). Voice's prefix is the one parameterised path.
 while read -r kind path; do
-    case "$kind" in ''|'#'*) continue ;; esac
+    case "$kind" in ''|'#'*|empty-dir) continue ;; esac
     case "$path" in
         /usr/local/share/allinoneime/voice)
             grep -q 'VOICE_PREFIX)/share/allinoneime/voice' "$LINUX/IBus/Makefile" \
@@ -45,7 +45,7 @@ for dest in $(grep -oE '\$\(DESTDIR\)/[A-Za-z0-9_./-]+' "$LINUX/IBus/Makefile" |
     case "$dest" in
         /usr/libexec/|/usr/share/allinoneime/rime) continue ;;  # parent dirs / the rime dir itself
     esac
-    grep -qE "^(file|dir|purge-dir) ${dest}(/|\$)" "$DIR/installed-files.txt" \
+    grep -qE "^(file|dir|purge-dir|empty-dir) ${dest}(/|\$)" "$DIR/installed-files.txt" \
         || fail "Makefile installs $dest but installed-files.txt does not list it (uninstall would strand it)"
 done
 grep -q 'installed-files.txt' "$DIR/uninstall.sh" \
@@ -96,7 +96,7 @@ fi
 
 # The manifest's files (voice's purge-dir excepted: its own package) are all in the tree.
 while read -r kind path; do
-    case "$kind" in ''|'#'*|purge-dir) continue ;; esac
+    case "$kind" in ''|'#'*|purge-dir|empty-dir) continue ;; esac
     [ -e "$STAGE$path" ] || fail "staged package is missing manifest path $path"
 done < "$DIR/installed-files.txt"
 
@@ -129,10 +129,25 @@ done
 # Control: the runtime tools the shell shells out to are Depends, not hopes.
 CONTROL="$STAGE/DEBIAN/control"
 [ -f "$CONTROL" ] || fail "no DEBIAN/control in the staged tree"
+# Exact names, split on commas: `grep -w` would let `ibus` match inside `ibus-gtk3`
+# (a hyphen is a word boundary), so dropping ibus itself would still pass.
+depends="$(sed -n 's/^Depends:[[:space:]]*//p' "$CONTROL" | head -1)"
 for dep in ibus ibus-gtk3 libx11-6 alsa-utils libsecret-tools wl-clipboard xdg-utils xclip \
            libnotify-bin libglib2.0-bin python3-gi gir1.2-gtk-3.0; do
-    grep -E '^Depends:' "$CONTROL" | grep -qw "$dep" \
-        || fail "control Depends does not name $dep"
+    found=0
+    old_ifs="$IFS"; IFS=','
+    for entry in $depends; do
+        IFS="$old_ifs"
+        # One entry may name alternatives (a | b) and carry a version (name (>= 1)):
+        # the package name is each alternative's first word.
+        for alternative in $(echo "$entry" | tr '|' ' '); do
+            case "$alternative" in '('*) continue ;; esac
+            [ "$alternative" = "$dep" ] && found=1
+        done
+        IFS=','
+    done
+    IFS="$old_ifs"
+    [ "$found" = 1 ] || fail "control Depends does not name $dep"
 done
 grep -q "^Version: $VERSION\$" "$CONTROL" || fail "control Version is not $VERSION"
 # The autostart desktop file under /etc is a conffile, so dpkg preserves a user's edit of it.

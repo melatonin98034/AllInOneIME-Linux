@@ -95,9 +95,18 @@ Linux/packaging/build-voice-deb.sh    # writes Linux/packaging/out/allinoneime-v
 `WHISPER_CLI` and `WHISPER_MODEL`). It stages under `out/`, not `/tmp` — the model alone is bigger
 than a small tmpfs. Compressing ~488 MB takes a few minutes on a slow machine; that is normal.
 
-The two `.deb` files currently in `out/` (0.7.7, built 2026-12-10) are the rebuilt packages
-awaiting a fresh clean-state install verification (PARITY.md gap 13): their contents are asserted
-by `check-package.sh`, but they are not yet clean-state-verified and are not release artifacts.
+The main package targets **Ubuntu 24.04 or newer / Debian trixie**: its `Depends` uses the 64-bit
+`time_t` transition names (`libglib2.0-0t64`, `libgoogle-glog0v6t64`, `libcurl4t64`) and
+`libyaml-cpp0.8`, which do not exist on Ubuntu 22.04 or Debian 12 — there the install fails with
+unresolvable dependencies. Building from source is the route on older releases.
+
+Clean-state verification status, stated exactly: the main `allinoneime` 0.7.7 package passed a
+clean-state install acceptance on 2026-12-10 (acceptance rounds 13–14: install, typing,
+`@improve`, uninstall residue), and the package rebuilt after the PR #1 review fixes was put
+through the same acceptance again (round 15). The voice package's file-level contents were
+asserted in round 12; it was not reinstalled in round 13. A `.deb` sitting in `out/` is only as
+verified as the round that names its build — before a public release, re-run the clean install on
+the exact file being uploaded.
 
 It expects what the acceptance machine has: the Swift 6.4 toolchain, librime 1.16.1 built under
 `~/workspace/rime-build` (the rime-ice/quick/cangjie/essay data beside it; `RIME_BUILD_DIR` and
