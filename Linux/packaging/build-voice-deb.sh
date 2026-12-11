@@ -96,7 +96,7 @@ fi
 # is false exactly when grep finds a match early and the tool dies of SIGPIPE, which would pass
 # the very binary the check is for.
 runpaths="$(readelf -d "$VOICEDIR/whisper-cli" | grep -iE 'rpath|runpath' || true)"
-if printf '%s\n' "$runpaths" | grep -qE "$HOME|whisper-build|/home/"; then
+if [ -n "$runpaths" ] && printf '%s\n' "$runpaths" | grep -qE "$HOME|whisper-build|/home/"; then
     printf '%s\n' "$runpaths" >&2
     echo "error: whisper-cli carries a build-machine RUNPATH; rebuild with BUILD_SHARED_LIBS=OFF" >&2
     exit 1
@@ -109,6 +109,7 @@ for lib in $needed; do
     esac
 done
 DISASM="$(mktemp)"
+trap 'rm -rf "$STAGE" "$LDD_OUT" "$OUT/.tmp" "$DISASM"' EXIT
 objdump -d "$VOICEDIR/whisper-cli" > "$DISASM"
 if grep -qE '%zmm|%k[0-7][,)]' "$DISASM"; then
     rm -f "$DISASM"

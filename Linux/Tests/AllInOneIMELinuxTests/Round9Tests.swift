@@ -195,7 +195,7 @@ import Testing
         let systemdDir = folder.appendingPathComponent("systemd/user", isDirectory: true)
         let scheduler = LinuxReminderScheduler(store: store, systemdDir: systemdDir,
                                                systemdAvailable: { true }, toolPath: "/usr/libexec/allinoneime-config",
-                                               notify: { _ in })
+                                               notify: { _ in }, systemctl: { _ in true })
         scheduler.arm(stored)
         // Arming writes off the caller's thread: wait for the units to land.
         for _ in 0..<40 where !FileManager.default.fileExists(

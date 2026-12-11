@@ -336,10 +336,16 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
         var allArmed = true
         systemctlQueue.sync {
             for stored in pending {
+                // An id `arm` would refuse gets no timer here either: it stays the watcher's.
+                guard Self.isValidID(stored.id) else { allArmed = false; continue }
                 if let date = stored.date, !armOnQueue(stored, date: date) { allArmed = false }
             }
             cleanupUnits()
         }
+        // What fell due while the timers were being armed (each arm waits on systemctl) got a
+        // timer already past, which never elapses: fired now. The claim is atomic, so a timer
+        // that did elapse can't fire it twice.
+        fireDue(now: Date())
         store.prune(now: now)
         return allArmed
     }
