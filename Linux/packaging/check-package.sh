@@ -114,7 +114,11 @@ for f in usr/share/doc/allinoneime/copyright \
          usr/share/doc/allinoneime/licenses/librime-lua-LICENSE \
          usr/share/doc/allinoneime/licenses/librime-octagram-LICENSE \
          usr/share/doc/allinoneime/licenses/librime-predict-LICENSE \
-         usr/share/doc/allinoneime/licenses/swift-LICENSE.txt; do
+         usr/share/doc/allinoneime/licenses/swift-LICENSE.txt \
+         usr/share/doc/allinoneime/licenses/AllInOneIME-LICENSE \
+         usr/share/doc/allinoneime/licenses/quickjs-LICENSE \
+         usr/share/doc/allinoneime/licenses/swift-crypto-LICENSE.txt \
+         usr/share/doc/allinoneime/licenses/swift-crypto-NOTICE.txt; do
     [ -s "$STAGE/$f" ] || fail "staged package is missing third-party notice: $f"
 done
 

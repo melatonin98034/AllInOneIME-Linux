@@ -525,8 +525,24 @@ static void on_candidate_clicked(IBusEngine *ibus_engine, guint index, guint but
     if (!bridge)
         return;
     g_object_ref(engine);
+    /* IBus panels (ibus-ui-gtk3, GNOME Shell) report the clicked row relative to the page they show, and
+     * the page shown is the one holding the table's cursor (set to the highlighted row in cb_candidates).
+     * The bridge numbers rows across the whole list, so the page's first row is added back here; without
+     * it a click on page 2 (clipboard history past 10 rows) picked a row from page 1. */
+    guint absolute = index;
+    if (engine->table) {
+        guint page_size = ibus_lookup_table_get_page_size(engine->table);
+        guint cursor = ibus_lookup_table_get_cursor_pos(engine->table);
+        if (page_size > 0 && index < page_size)
+            absolute = (cursor / page_size) * page_size + index;
+        guint rows = ibus_lookup_table_get_number_of_candidates(engine->table);
+        if (absolute >= rows) {
+            g_object_unref(engine);
+            return; /* a click past the end of the list: nothing to pick */
+        }
+    }
     /* Button 3 is a right-click: on the Mac it deletes the row's candidate where a click picks it. */
-    int32_t row = index > INT32_MAX ? INT32_MAX : (int32_t)index;
+    int32_t row = absolute > INT32_MAX ? INT32_MAX : (int32_t)absolute;
     if (button == 3)
         aioime_engine_candidate_deleted(bridge, row);
     else

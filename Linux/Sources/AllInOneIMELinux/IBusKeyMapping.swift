@@ -36,6 +36,24 @@ public enum IBusKeyMapping {
         return modifiers
     }
 
+    /// The state mask as it stands *after* a modifier key's own event. X11, GDK and IBus hand an event the
+    /// modifiers held before it: a Shift press arrives without ShiftMask and its release with it. The core reads a
+    /// `ModifierChange`'s modifiers as those down now (the Mac's flagsChanged meaning: a Shift press carries
+    /// `.shift`, its release does not), so the key's own bit is set on its press and cleared on its release here.
+    /// Caps Lock is left as the state says: its bit is a lock, not a key held. Any other keyval: the state as is.
+    public static func stateAfterModifierEvent(keyval: UInt32, state: UInt32) -> UInt32 {
+        let bit: UInt32
+        switch keyval {
+        case 0xFFE1, 0xFFE2: bit = shiftMask
+        case 0xFFE3, 0xFFE4: bit = controlMask
+        case 0xFFE9, 0xFFEA: bit = mod1Mask
+        case 0xFFE7, 0xFFE8: bit = metaMask
+        case 0xFFEB, 0xFFEC, 0xFFED, 0xFFEE: bit = superMask
+        default: return state
+        }
+        return isRelease(state) ? state & ~bit : state | bit
+    }
+
     /// The key a keyval names, where it isn't one that types text: nil for those (they are `.character`, or `.space`).
     /// The keypad's navigation keys (NumLock off) are the keys they sit on, as the Mac's keypad keys are
     /// told apart by usage and act as their navigation names.

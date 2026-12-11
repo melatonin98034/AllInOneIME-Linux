@@ -19,6 +19,9 @@ Two ways in:
   against the main package's ~64 MB).
 - **From source** (`install.sh` / `uninstall.sh` here): the IBus Makefile's `make install`, for a
   machine where the toolchain and librime are already built (the acceptance machine's route).
+  Run `install.sh` as yourself: it builds with your environment and asks sudo only for the install
+  step. Started with sudo, it (like `sudo make -C IBus install`) installs what you already built and
+  builds nothing.
   `uninstall.sh` removes exactly `installed-files.txt` — never the voice package's
   `/usr/share/allinoneime/voice`, and the from-source voice assets only with `PURGE_VOICE=1`.
 

@@ -5,8 +5,9 @@
  * for the call. All calls happen on the engine's main thread. A NULL engine pointer is tolerated by every call
  * (it does nothing; `aioime_engine_key` answers 0). Candidate indexes — the highlighted row handed to the
  * candidates callback, and the index handed back by a click — are absolute indexes into the rows last shown
- * (the same index space on both sides), not page-relative: the lookup table is built from those rows in order
- * and its cursor is set to the highlighted index, so IBus's own paging of the table does not renumber them. */
+ * (the same index space on both sides): the lookup table is built from those rows in order and its cursor is
+ * set to the highlighted index. IBus panels report a click relative to the page they show, so engine.c turns
+ * that page-relative index into the absolute one before calling `aioime_engine_candidate_clicked`. */
 #ifndef AIOIME_BRIDGE_H
 #define AIOIME_BRIDGE_H
 

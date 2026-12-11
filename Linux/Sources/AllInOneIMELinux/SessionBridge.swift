@@ -360,7 +360,11 @@ public final class SessionBridge: @unchecked Sendable {
             // The voice key's own state, which the session asks for when its hold timer fires
             // (`SessionServices.isVoiceKeyHeld`): the right Ctrl (0xFFE4), down or up by this very event.
             if keyval == 0xFFE4 { LinuxVoiceKeyState.shared.setHeld(!IBusKeyMapping.isRelease(state)) }
-            let change = ModifierChange(key: modifier, modifiers: modifiers,
+            // The state IBus hands over is the one before this key's own event; the core wants the one after
+            // (a press carries its modifier, a release does not), or every press reads as a release.
+            let after = IBusKeyMapping.modifiers(
+                of: IBusKeyMapping.stateAfterModifierEvent(keyval: keyval, state: state))
+            let change = ModifierChange(key: modifier, modifiers: after,
                                         timestamp: ProcessInfo.processInfo.systemUptime)
             // A modifier's change is answered like any event (the Mac's controller applies its own):
             // the voice key's arming and stopping, a tap of Shift's switch, all ride on it. What the

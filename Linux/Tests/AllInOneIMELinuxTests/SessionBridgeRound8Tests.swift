@@ -105,6 +105,37 @@ import Testing
         #expect(client.fieldText.contains("今天天气不错"))
     }
 
+    /// The same hold, with the state as X11 and IBus really send it: the press without ControlMask (the state
+    /// before the key went down) and the release with it. Before the bridge corrected for the key's own bit,
+    /// this press read as a release and the dictation never armed.
+    @Test func holdingTheRightCtrlWithX11StateDictates() {
+        let client = RecordingIBusClient()
+        var config = Config.fresh
+        config.inputLanguages = [.chinese, .english]
+        config.defaultInput = .chinese
+        config.voiceInput = true
+        var services = SessionServices.linux(engine: StandInEngine())
+        services.loadSettings = { config }
+        services.voiceSupported = { true }
+        let bridge = SessionBridge(client: client, services: services)
+        let fake = LockedBox<FakeDictation?>(nil)
+        bridge.dictationFactory = { id, _, deliver in
+            let dictation = FakeDictation(id: id, deliver: deliver)
+            fake.withLock { $0 = dictation }
+            return dictation
+        }
+        bridge.focusIn()
+
+        press(bridge, 0xFFE4, "", state: 0)
+        pump(bridge, until: { fake.withLock { $0 }?.started == true }, timeout: 5)
+        #expect(fake.withLock { $0 }?.started == true)
+
+        press(bridge, 0xFFE4, "", state: IBusKeyMapping.controlMask | IBusKeyMapping.releaseMask)
+        #expect(fake.withLock { $0 }?.stopped == true)
+        bridge.pump()
+        #expect(client.fieldText.contains("今天天气不错"))
+    }
+
     @Test func voiceStaysOffWhenTheSettingsSaySo() {
         let client = RecordingIBusClient()
         var config = Config.fresh

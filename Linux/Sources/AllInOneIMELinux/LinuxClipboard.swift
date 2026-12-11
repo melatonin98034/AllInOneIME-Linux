@@ -51,18 +51,39 @@ public enum LinuxClipboard {
     /// way that looks like an empty clipboard, and mistaking that for empty would hide the
     /// other display's real content. With neither display named (a headless test), every
     /// installed tool is a candidate, as before.
-    static func tools(wayland: [Tool], x11: [Tool],
+    ///
+    /// GNOME's compositor (Mutter) offers no data-control protocol, so wl-copy and wl-paste
+    /// reach its clipboard only by opening a small window of their own to take focus: the
+    /// focused field loses focus for a moment, which IBus tells the engine as a focus-out and
+    /// focus-in, and the history's poll (every 0.6s) would do it over and over. There the X11
+    /// tools go first, through XWayland, whose clipboard Mutter keeps in step with the Wayland
+    /// one. Reads (`waylandFallback` false) never fall back to wl-paste there: with no X server
+    /// they have no tool, and the history says it is unavailable rather than steal focus. A
+    /// write, which the user asked for, still falls back to wl-copy.
+    static func tools(wayland: [Tool], waylandFallback: Bool = true, x11: [Tool],
                       environment: [String: String] = ProcessInfo.processInfo.environment) -> [Tool] {
         let hasWayland = environment["WAYLAND_DISPLAY"]?.isEmpty == false
         let hasX11 = environment["DISPLAY"]?.isEmpty == false
         let ordered: [Tool]
-        switch (hasWayland, hasX11) {
-        case (true, true): ordered = wayland + x11
-        case (true, false): ordered = wayland
-        case (false, true): ordered = x11
-        case (false, false): ordered = wayland + x11
+        if hasWayland, focusTakingWaylandTools(environment) {
+            ordered = (hasX11 ? x11 : []) + (waylandFallback ? wayland : [])
+        } else {
+            switch (hasWayland, hasX11) {
+            case (true, true): ordered = wayland + x11
+            case (true, false): ordered = wayland
+            case (false, true): ordered = x11
+            case (false, false): ordered = wayland + x11
+            }
         }
         return ordered.filter { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// Whether this desktop's compositor makes wl-copy and wl-paste take focus (no data-control
+    /// protocol): GNOME, under any of the names its sessions give (`GNOME`, `ubuntu:GNOME`,
+    /// `GNOME-Classic:GNOME`, …).
+    static func focusTakingWaylandTools(_ environment: [String: String]) -> Bool {
+        (environment["XDG_CURRENT_DESKTOP"] ?? "").split(separator: ":")
+            .contains { $0.uppercased().hasPrefix("GNOME") }
     }
 
     private static var writeTextTools: [Tool] {
@@ -79,18 +100,18 @@ public enum LinuxClipboard {
     }
 
     private static var readTextTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--no-newline"])],
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--no-newline"])], waylandFallback: false,
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard"]),
                     Tool(path: "/usr/bin/xsel", arguments: ["--clipboard", "--output"])])
     }
 
     private static var readImageTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--type", "image/png"])],
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--type", "image/png"])], waylandFallback: false,
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "image/png"])])
     }
 
     private static var targetTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--list-types"])],
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--list-types"])], waylandFallback: false,
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "TARGETS"])])
     }
 
@@ -309,9 +330,9 @@ public enum LinuxClipboard {
             result.output = read.data
             result.tooLarge = read.tooLarge
         }
-        let exited = wait(process, timeout: toolTimeout)
-        result.failed = !exited || process.terminationReason == .uncaughtSignal
-        result.status = exited ? process.terminationStatus : -1
+        let end = wait(process, timeout: toolTimeout)
+        result.failed = end.failed
+        result.status = end.status
         return result
     }
 
@@ -372,21 +393,49 @@ public enum LinuxClipboard {
 
     /// Waits for the tool, ending it at the timeout (terminate, then kill): a clipboard owner
     /// that never answers must not hold the recorder — or a copy — forever.
-    private static func wait(_ process: Process, timeout: TimeInterval) -> Bool {
+    ///
+    /// The tool's own end is read with `waitid` (WNOWAIT: Foundation still collects it), not from
+    /// `isRunning`. Foundation on Linux learns of an end only once every process that inherited
+    /// the tool's descriptors has gone too, and wl-copy, xclip and xsel all leave a process behind
+    /// that serves the copy until the next one replaces it. Waited out on `isRunning`, every copy
+    /// ran to the timeout, was reported failed, and `waitUntilExit` then held the write queue until
+    /// that server ended. `failed`: timed out, or ended by a signal.
+    private static func wait(_ process: Process, timeout: TimeInterval) -> (status: Int32, failed: Bool) {
         let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning {
-            if Date() >= deadline {
-                process.terminate()
-                let grace = Date().addingTimeInterval(0.5)
-                while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.01) }
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                process.waitUntilExit()
-                return false
+        while true {
+            switch end(of: process) {
+            case let .exited(status): return (status, false)
+            case .signaled: return (-1, true)
+            case .running: break
             }
+            if Date() >= deadline { break }
             Thread.sleep(forTimeInterval: 0.005)
         }
-        process.waitUntilExit()
-        return true
+        process.terminate()
+        let grace = Date().addingTimeInterval(0.5)
+        while case .running = end(of: process), Date() < grace { Thread.sleep(forTimeInterval: 0.01) }
+        if case .running = end(of: process) { kill(process.processIdentifier, SIGKILL) }
+        // No `waitUntilExit` here: what the tool left behind may hold Foundation's wait for good.
+        return (-1, true)
+    }
+
+    private enum ToolEnd {
+        case running
+        case exited(Int32)
+        case signaled
+    }
+
+    /// The tool's own end, seen as soon as it comes. Once Foundation has collected it (`waitid`
+    /// says ECHILD, or `isRunning` is false), Foundation's word is the one to take: the ID may by
+    /// then be another program's.
+    private static func end(of process: Process) -> ToolEnd {
+        if !process.isRunning {
+            return process.terminationReason == .uncaughtSignal ? .signaled : .exited(process.terminationStatus)
+        }
+        var info = siginfo_t()
+        let result = waitid(P_PID, id_t(process.processIdentifier), &info, WEXITED | WNOWAIT | WNOHANG)
+        guard result == 0, info._sifields._sigchld.si_pid != 0 else { return .running }
+        return Int(info.si_code) == Int(CLD_EXITED) ? .exited(info._sifields._sigchld.si_status) : .signaled
     }
 }
 

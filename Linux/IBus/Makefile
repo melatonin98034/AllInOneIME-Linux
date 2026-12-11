@@ -33,20 +33,33 @@ BUILD      := build
 # way in SwiftPM's layout). packaging/build-deb.sh checks this against dpkg's architecture name.
 SWIFT_ARCH := $(shell uname -m)
 PRODUCTS   := ../.build/out/Products/$(shell echo $(CONFIG) | sed 's/debug/Debug/;s/release/Release/')-linux-$(SWIFT_ARCH)
+# `sudo make install` installs what the user who ran sudo already built, and builds nothing: sudo resets
+# HOME, PATH and PKG_CONFIG_PATH, so a build here as root found neither the toolchain nor librime's rime.pc,
+# and the build folders it did manage to write (../.build, ./build) were left owned by root, failing the
+# user's next build. Root without sudo (a root shell, a container) still builds as before.
+AS_SUDO := $(if $(SUDO_USER),$(filter 0,$(shell id -u)))
+SUDO_INSTALL := $(if $(and $(AS_SUDO),$(filter install,$(MAKECMDGOALS)),$(if $(filter-out install,$(MAKECMDGOALS)),,1)),1)
+# Where the user's own builds live (librime's data, whisper.cpp): their home, not root's, under sudo.
+BUILD_HOME := $(or $(if $(AS_SUDO),$(shell getent passwd '$(SUDO_USER)' | cut -d: -f6)),$(HOME))
 # pkg-config is a hard dependency of the build: a missing .pc must stop the build here, not produce
 # empty flags and a confusing compile/link failure (or worse, a link against whatever was found).
+# Nothing is compiled by `clean` or by a sudo install, so neither needs it.
 ifneq ($(MAKECMDGOALS),clean)
+ifneq ($(SUDO_INSTALL),1)
 PKG_CHECK := $(shell for p in ibus-1.0 rime libsecret-1 gio-2.0; do pkg-config --exists $$p 2>/dev/null || echo $$p; done)
 ifneq ($(PKG_CHECK),)
 $(error pkg-config cannot find: $(PKG_CHECK) — install the -dev packages / point PKG_CONFIG_PATH at librime's rime.pc)
 endif
 endif
+endif
+ifneq ($(SUDO_INSTALL),1)
 IBUS_FLAGS := $(shell pkg-config --cflags ibus-1.0)
 IBUS_LIBS  := $(shell pkg-config --libs ibus-1.0)
 RIME_LIBS  := $(shell pkg-config --libs rime)
 SECRET_LIBS := $(shell pkg-config --libs libsecret-1)
 GIO_LIBS := $(shell pkg-config --libs gio-2.0)
-RIME_BUILD_DIR ?= $(HOME)/workspace/rime-build
+endif
+RIME_BUILD_DIR ?= $(BUILD_HOME)/workspace/rime-build
 RIME_ICE_DIR   ?= $(RIME_BUILD_DIR)/rime-ice
 RIME_QUICK_DIR ?= $(RIME_BUILD_DIR)/rime-quick
 RIME_CANGJIE_DIR ?= $(RIME_BUILD_DIR)/rime-cangjie
@@ -59,7 +72,7 @@ REQUIRE_RIME_DATA ?= 1
 # (build-deb.sh passes WHISPER_BUILD=/nonexistent; the separate allinoneime-voice package owns
 # /usr/share/allinoneime/voice). DESTDIR is prepended for staging, as everywhere else.
 # Missing assets skip with a note — dictation then reports itself absent — unless REQUIRE_VOICE=1.
-WHISPER_BUILD ?= $(HOME)/workspace/whisper-build
+WHISPER_BUILD ?= $(BUILD_HOME)/workspace/whisper-build
 VOICE_PREFIX  ?= /usr/local
 REQUIRE_VOICE ?= 0
 
@@ -70,7 +83,7 @@ OBJECTS := AllInOneIMECore.o AllInOneIMELinux.o AllInOneIMEQuickJS.o AllInOneIME
            AllInOneIMEText.o CCryptoBoringSSL.o CNotify.o CQuickJS.o CSecretService.o CXKCP.o CXKCPShims.o \
            Crypto.o CryptoBoringWrapper.o
 
-.PHONY: all swift test clean install
+.PHONY: all swift test clean install built
 all: $(BUILD)/allinoneime-ibus $(BUILD)/allinoneime.xml
 
 swift:
@@ -102,7 +115,14 @@ $(BUILD):
 test:
 	cd .. && $(SWIFT) test
 
-install: all
+# The built files `sudo make install` copies, checked before anything is installed.
+built:
+	@for f in $(BUILD)/allinoneime-ibus $(PRODUCTS)/AllInOneIME-Core_AllInOneIMECore.bundle \
+	          ../.build/$(CONFIG)/allinoneime-config; do \
+		[ -e "$$f" ] || { echo "error: $$f is not built; build as yourself first (make -C Linux/IBus CONFIG=$(CONFIG)), then sudo make install" >&2; exit 1; }; \
+	done
+
+install: $(if $(SUDO_INSTALL),built,all)
 	install -Dm755 $(BUILD)/allinoneime-ibus $(DESTDIR)/usr/libexec/allinoneime-ibus
 	install -Dm644 allinoneime.xml $(DESTDIR)/usr/share/ibus/component/allinoneime.xml
 	rm -rf $(DESTDIR)/usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
