@@ -104,3 +104,9 @@ The differences a user is most likely to feel:
 4. **Per-app identity** is the X11 `WM_CLASS`, not a bundle ID, and is unavailable on Wayland.
 5. **Updates** are checked against the signed manifest; a new version arrives as a new package.
 6. **Icons on `@open` rows** cannot be done: IBus's lookup table carries text only.
+
+## License
+
+Under the same license as the core it builds on: FSL-1.1-ALv2 (`../LICENSE`, the same text as
+`../Core/LICENSE`). The `.deb` lists the third-party licenses it carries in
+`/usr/share/doc/allinoneime/copyright`.

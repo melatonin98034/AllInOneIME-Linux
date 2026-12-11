@@ -27,3 +27,10 @@ itemised ledger is in `Linux/PARITY.md`.
 
 See `Linux/packaging/README.md` (build the `.deb`, install, enable the IBus source,
 uninstall). Voice resources (~490 MB) are a separate optional package.
+
+## License
+
+AllInOneIME is source-available under the Functional Source License 1.1, Apache 2.0 future
+license (FSL-1.1-ALv2): see [`LICENSE`](LICENSE). The Linux shell in `Linux/` is under the same
+license as the vendored `Core/` (`Core/LICENSE`, the same text). Third-party code and data the
+`.deb` carries keep their own licenses, listed in the package's `/usr/share/doc/allinoneime/copyright`.

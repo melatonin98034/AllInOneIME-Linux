@@ -51,6 +51,10 @@ done
 grep -q 'installed-files.txt' "$DIR/uninstall.sh" \
     || fail "uninstall.sh does not read installed-files.txt"
 
+# The Linux code is under the core's license: the repository's LICENSE is the core's, word for word.
+cmp -s "$LINUX/../LICENSE" "$LINUX/../Core/LICENSE" \
+    || fail "LICENSE differs from Core/LICENSE (the Linux code is under the core's license)"
+
 [ $# -eq 0 ] && { echo "check-package: source-tree checks ok (version $VERSION)"; exit 0; }
 
 # --- a staged tree or a .deb -----------------------------------------------------------------------
