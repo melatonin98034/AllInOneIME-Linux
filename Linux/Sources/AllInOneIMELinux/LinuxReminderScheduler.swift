@@ -32,6 +32,8 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     private let systemdAvailable: @Sendable () -> Bool
     private let toolPath: String
     private let notify: @Sendable (LinuxDesktopNotification.Content) -> Void
+    /// A test's stand-in for `systemctl --user` (its answer is the exit status's success); nil runs the real one.
+    private let systemctl: (@Sendable ([String]) -> Bool)?
     /// The systemctl calls, in order, each waited for: a `daemon-reload` must have landed before
     /// the `enable` that names the new unit, and neither may hold the engine's thread.
     private let systemctlQueue = DispatchQueue(label: "allinoneime.reminder-systemctl", qos: .utility)
@@ -41,20 +43,22 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     private let pruneLock = NSLock()
 
     /// A scheduler over `store`. The seams (the systemd directory, whether a user manager answers, the
-    /// fire command's path, the notification) are a test's to stand in for; the desktop's are the real
-    /// ones.
+    /// fire command's path, the notification, `systemctl` itself) are a test's to stand in for; the
+    /// desktop's are the real ones.
     public init(store: LinuxReminderStore = LinuxReminders.sharedStore,
                 systemdDir: URL = LinuxReminderScheduler.defaultSystemdDir(),
                 systemdAvailable: @escaping @Sendable () -> Bool = { LinuxReminderScheduler.userManagerAnswers() },
                 toolPath: String = LinuxReminderScheduler.defaultToolPath(),
                 notify: @escaping @Sendable (LinuxDesktopNotification.Content) -> Void = {
                     LinuxDesktopNotification.send($0)
-                }) {
+                },
+                systemctl: (@Sendable ([String]) -> Bool)? = nil) {
         self.store = store
         self.systemdDir = systemdDir
         self.systemdAvailable = systemdAvailable
         self.toolPath = toolPath
         self.notify = notify
+        self.systemctl = systemctl
     }
 
     /// Arming, as adding a reminder asks (`LinuxReminders.add`): the static way onto `shared`.
@@ -116,11 +120,14 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
         // thread: the whole arm — write, reload, enable, cleanup — runs in
         // order on the scheduler's queue, so no key waits for it and two arms
         // cannot interleave their systemctl calls.
-        systemctlQueue.async { [self] in armOnQueue(stored, date: date) }
+        systemctlQueue.async { [self] in _ = armOnQueue(stored, date: date) }
     }
 
-    private func armOnQueue(_ stored: LinuxReminderStore.Stored, date: Double) {
-        guard systemdAvailable() else { return }
+    /// True once the reminder's timer is enabled; false where it isn't (no user manager, a unit
+    /// that couldn't be written, a failed reload or enable), which leaves the reminder to the watcher.
+    @discardableResult
+    private func armOnQueue(_ stored: LinuxReminderStore.Stored, date: Double) -> Bool {
+        guard systemdAvailable() else { return false }
         do {
             try FileManager.default.createDirectory(at: systemdDir, withIntermediateDirectories: true)
             try unitFiles(for: stored, due: Date(timeIntervalSince1970: date))
@@ -129,7 +136,7 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
                 }
         } catch {
             log("the systemd timer for a reminder couldn't be written: \(error.localizedDescription)")
-            return
+            return false
         }
         let timer = timerName(for: stored.id)
         // In order, each waited for and its answer checked: enabling a unit systemd hasn't
@@ -137,12 +144,14 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
         // covers a reminder whose timer couldn't be enabled (the claim is atomic either way).
         guard runSystemctlAndWait(["daemon-reload"]) else {
             log("systemctl daemon-reload failed; a reminder's timer wasn't enabled")
-            return
+            return false
         }
-        if !runSystemctlAndWait(["enable", "--now", timer]) {
+        let enabled = runSystemctlAndWait(["enable", "--now", timer])
+        if !enabled {
             log("systemctl couldn't enable a reminder's timer")
         }
         cleanupUnits()
+        return enabled
     }
 
     /// Units whose reminder is gone or already fired, taken down: the timer disabled, the pair
@@ -254,6 +263,7 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     /// scheduler's own queue, or a cleanup — with its exit status as the answer.
     @discardableResult
     func runSystemctlAndWait(_ arguments: [String], timeout: TimeInterval = 15) -> Bool {
+        if let systemctl { return systemctl(arguments) }
         guard let tool = CommandRunner.resolve("systemctl", path: LinuxShellEnvironment.path) else {
             return false
         }
@@ -313,20 +323,25 @@ public final class LinuxReminderScheduler: @unchecked Sendable {
     /// Every pending timed reminder armed on systemd, waited for: what the watcher
     /// daemon does before standing down where a user manager answers (`reminderDaemon`)
     /// — reminders added in a session without one have no timers yet, and standing
-    /// down without arming them would leave them to nobody. True where a user
-    /// manager answers (the daemon then exits); false where the watcher must stay.
+    /// down without arming them would leave them to nobody. A reminder already due is
+    /// fired here instead: a new timer whose `OnCalendar` time has passed never elapses,
+    /// `Persistent` or not, so arming it would leave it to nobody too. True where a user
+    /// manager answers and every pending reminder got its timer (the daemon then exits);
+    /// false where the watcher must stay — no user manager, or an arm that failed.
     @discardableResult
     public func armAllPendingAndWait(now: Date = Date()) -> Bool {
         guard systemdAvailable() else { return false }
+        fireDue(now: now)
         let pending = store.all().filter { $0.fired == nil && $0.hasTime && $0.date != nil }
+        var allArmed = true
         systemctlQueue.sync {
             for stored in pending {
-                if let date = stored.date { armOnQueue(stored, date: date) }
+                if let date = stored.date, !armOnQueue(stored, date: date) { allArmed = false }
             }
             cleanupUnits()
         }
         store.prune(now: now)
-        return true
+        return allArmed
     }
 
     /// Every alarm whose time has come, fired: the watcher's pass. What fired, soonest first.
