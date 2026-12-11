@@ -2,7 +2,7 @@ import Testing
 @testable import AllInOneIMELinux
 
 /// GNOME's compositor has no data-control protocol, so wl-copy and wl-paste take focus to reach
-/// its clipboard: there the X11 tools (XWayland) go first, and reads never fall back to wl-paste.
+/// its clipboard: there the X11 tools (XWayland) go first, and the history poll never falls back to wl-paste.
 struct ClipboardToolChoiceTests {
     // /bin/true stands in for an installed tool; a missing path is filtered out.
     let wayland = [LinuxClipboard.Tool(path: "/bin/true", arguments: ["wl"])]

@@ -57,9 +57,10 @@ public enum LinuxClipboard {
     /// focused field loses focus for a moment, which IBus tells the engine as a focus-out and
     /// focus-in, and the history's poll (every 0.6s) would do it over and over. There the X11
     /// tools go first, through XWayland, whose clipboard Mutter keeps in step with the Wayland
-    /// one. Reads (`waylandFallback` false) never fall back to wl-paste there: with no X server
-    /// they have no tool, and the history says it is unavailable rather than steal focus. A
-    /// write, which the user asked for, still falls back to wl-copy.
+    /// one. The history's poll (`polling`, so `waylandFallback` false) never falls back to
+    /// wl-paste there: with no X server it has no tool, and the history says it is unavailable
+    /// rather than take focus every 0.6s. A read or a write the user asked for still falls back
+    /// to wl-paste or wl-copy: one moment's focus change, rather than no clipboard at all.
     static func tools(wayland: [Tool], waylandFallback: Bool = true, x11: [Tool],
                       environment: [String: String] = ProcessInfo.processInfo.environment) -> [Tool] {
         let hasWayland = environment["WAYLAND_DISPLAY"]?.isEmpty == false
@@ -99,30 +100,34 @@ public enum LinuxClipboard {
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-selection", "clipboard", "-t", "image/png"])])
     }
 
-    private static var readTextTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--no-newline"])], waylandFallback: false,
+    private static func readTextTools(polling: Bool = false) -> [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--no-newline"])], waylandFallback: !polling,
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard"]),
                     Tool(path: "/usr/bin/xsel", arguments: ["--clipboard", "--output"])])
     }
 
-    private static var readImageTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--type", "image/png"])], waylandFallback: false,
+    private static func readImageTools(polling: Bool = false) -> [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--type", "image/png"])], waylandFallback: !polling,
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "image/png"])])
     }
 
-    private static var targetTools: [Tool] {
-        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--list-types"])], waylandFallback: false,
+    private static func targetTools(polling: Bool = false) -> [Tool] {
+        tools(wayland: [Tool(path: "/usr/bin/wl-paste", arguments: ["--list-types"])], waylandFallback: !polling,
               x11: [Tool(path: "/usr/bin/xclip", arguments: ["-o", "-selection", "clipboard", "-t", "TARGETS"])])
     }
 
     /// Whether any tool can read the clipboard here (the history's honest state asks).
-    public static var canRead: Bool { !readTextTools.isEmpty }
+    public static var canRead: Bool { !readTextTools().isEmpty }
+
+    /// Whether the history's poll has a tool that can read the clipboard without taking focus
+    /// (see `tools`): its honest state asks this, not `canRead`.
+    public static var canPoll: Bool { !readTextTools(polling: true).isEmpty && !targetTools(polling: true).isEmpty }
 
     /// Whether a tool can list the offered types — the concealed check's tool.
     /// xsel alone cannot: a history that cannot tell a password manager's copy
     /// from any other does not record at all (the recorder's rule), rather than
     /// record concealed copies it had no way to see.
-    public static var canListTargets: Bool { !targetTools.isEmpty }
+    public static var canListTargets: Bool { !targetTools().isEmpty }
 
     /// The offer after a read, checked against the offer before it: the targets
     /// query and the read are not atomic, so a copy that landed between them —
@@ -172,8 +177,8 @@ public enum LinuxClipboard {
     /// The clipboard's offered types (`TARGETS` / `--list-types`), or nil when no tool can say
     /// (xsel alone, or the query failed). One spawn answers three questions for the recorder:
     /// is this copy concealed, does it hold an image worth reading, and has the offer changed.
-    public static func targets() -> [String]? {
-        for tool in targetTools {
+    public static func targets(polling: Bool = false) -> [String]? {
+        for tool in targetTools(polling: polling) {
             let result = run(tool, input: nil, outputLimit: 64 * 1024)
             guard result.status == 0, let text = String(data: result.output, encoding: .utf8) else { continue }
             return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -209,9 +214,9 @@ public enum LinuxClipboard {
     /// `readText` without the concealed check, for a caller that already holds
     /// the targets and has checked them itself — never a session-facing read
     /// on its own.
-    public static func readTextUnchecked() -> ClipboardRead<String> {
+    public static func readTextUnchecked(polling: Bool = false) -> ClipboardRead<String> {
         var sawEmpty = false
-        for tool in readTextTools {
+        for tool in readTextTools(polling: polling) {
             let result = run(tool, input: nil, outputLimit: maxTextBytes)
             if result.tooLarge { return .tooLarge }
             if result.failed { continue }
@@ -235,9 +240,9 @@ public enum LinuxClipboard {
 
     /// `readImage` without the targets check, for a caller that already holds
     /// them and has checked them itself — never a session-facing read on its own.
-    public static func readImageUnchecked() -> ClipboardRead<Data> {
+    public static func readImageUnchecked(polling: Bool = false) -> ClipboardRead<Data> {
         var sawEmpty = false
-        for tool in readImageTools {
+        for tool in readImageTools(polling: polling) {
             let result = run(tool, input: nil, outputLimit: ClipboardHistoryImage.maxBytes)
             if result.tooLarge { return .tooLarge }
             if result.failed { continue }
@@ -290,7 +295,7 @@ public enum LinuxClipboard {
 
     // MARK: Running a tool
 
-    private struct ToolResult {
+    struct ToolResult {
         var status: Int32 = -1
         var output = Data()
         /// The tool couldn't be started, died by a signal, or outlived its timeout.
@@ -301,7 +306,7 @@ public enum LinuxClipboard {
     /// One tool, waited out with bounds: `input` fed on a side queue (a full pipe must not hold
     /// the wait), output read up to `outputLimit` (past it the tool is ended and `tooLarge`
     /// said), the whole run ended at `toolTimeout`. The caller is never the engine's thread.
-    private static func run(_ tool: Tool, input: Data?, outputLimit: Int) -> ToolResult {
+    static func run(_ tool: Tool, input: Data?, outputLimit: Int) -> ToolResult {
         _ = ignoreSIGPIPE
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool.path)
@@ -311,9 +316,19 @@ public enum LinuxClipboard {
         process.standardInput = input == nil ? FileHandle.nullDevice : inputPipe
         process.standardOutput = outputLimit > 0 ? outputPipe : FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        // Foundation on Linux lets go of a Process, and of its pipes' descriptors, only once
+        // something has waited for it with waitUntilExit (the core's FoundationProcessLauncher
+        // measured this). `wait` no longer calls it, since a tool that leaves a server behind
+        // would hold it; so it is called here, once Foundation has seen the end and it returns at
+        // once. Without it every look of the history's poll kept a Process and its descriptors.
+        process.terminationHandler = { process in
+            process.terminationHandler = nil
+            DispatchQueue.global(qos: .utility).async { process.waitUntilExit() }
+        }
         do {
             try process.run()
         } catch {
+            process.terminationHandler = nil
             return ToolResult(failed: true)
         }
         if let input {
