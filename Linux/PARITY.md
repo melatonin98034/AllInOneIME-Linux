@@ -118,8 +118,13 @@ unread, and — since the review-fix pass — a field whose client never set any
 "known ordinary field". That is the safe side of the core's rule, at a real cost: an ordinary GTK
 field that never sets a content type loses selection reading and replacement (caret-only), where the
 Mac reads it. The `IBUS_INPUT_HINT_PRIVATE` hint also marks a field private (unread, nothing
-learned), whatever its purpose. **This is a per-platform behaviour difference from the Mac, so
-under AGENTS.md rule 1 it stands as *awaiting the owner's OK* — recorded here, not settled.** Selection reading/replacement and the password rule are therefore ◐ in the ledger. **Degraded, by the client's nature:** clients that tell no
+learned), whatever its purpose. **This per-platform behaviour difference from the Mac was put to
+the owner under AGENTS.md rule 1 and confirmed by him on 2026-12-10: unknown content type stays
+unread (the safe side), and ordinary GTK fields losing selection reading is the accepted cost —
+settled intended behaviour, not an open question.** The password-field rule therefore stands ✓
+in the ledger (password/PIN purpose unread, private hint unread, unknown unread — implemented
+and desktop-verified as confirmed). Selection reading/replacement stay ◐ for the remaining
+reason below, not for this one. **Degraded, by the client's nature:** clients that tell no
 surrounding text (the XIM bridge is the standing example) get no selection and caret-only replacement,
 and the `@` flow over that bridge is inconsistent in the ways round 5 records. A conversation still
 can't be read (IBus offers no window title or other messages) — that part of the gap stands.
@@ -145,11 +150,15 @@ config, but the Linux services still answer the core's empty defaults, so the en
 run them. Notion's link Test / target resolution is not in the window (an async network call; the CLI
 is synchronous) — token and resolved target are. The command editor has no Test-run button and no
 graphical icon/color pickers (text fields over the same config). Common's remainder (Chinese typing
-options, candidate layout, switch key…) is still config-file only. The interface language is ◐: the
-window translates through its own table and untranslated strings stay English, the first-run
-window carries Chinese/English, and the CLI is English-only — where the Mac's interface is fully
-catalogued in every language (AGENTS.md rule 14). **That shortfall likewise stands as *awaiting
-the owner's OK*, not settled.**
+options, candidate layout, switch key…) is still config-file only. The interface language stands
+✓ **within its owner-confirmed scope**: on 2026-12-10 the owner confirmed under AGENTS.md rule 14
+that the Linux interface is Chinese/English only — the settings window's translation table (149
+entries: title, pages, frames, buttons, field labels, explanatory text, empty states,
+placeholders, and the static combo rows, which `translate_tree` now reaches along with entry
+placeholders) plus the English originals is the complete scope, and the first-run window carries
+Chinese/English likewise. Outside that scope by the same decision, recorded rather than done:
+strings composed at runtime stay English, the CLI is English-only, and the core's other-language
+catalogs are not wired — where the Mac's interface is fully catalogued in every language.
 Per-app settings (`appsWithoutAI`, previous-app settings, learned starts) are ◐ as a family: the
 key space is the X11 `WM_CLASS` at focus-in, not a bundle ID, and on Wayland no app identity is
 available at all — a config carried from the Mac names apps this shell cannot recognise.
@@ -406,9 +415,10 @@ recorded) and, at the pass's end, the rebuilt package awaiting a fresh clean-sta
 (since run and passed, round 13). Each ◐ names its reason in
 the gaps above.
 
-**Settings — 55 spots: ✓ 33 · ◐ 20 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
+**Settings — 55 spots: ✓ 34 · ◐ 19 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
 characters, layout, output-language, fuzzy, removed-candidate, English-word, AWS-profile and
-Rime-folder spots gained their window controls + CLI/dump fields, desktop-verified round 14)
+Rime-folder spots gained their window controls + CLI/dump fields, desktop-verified round 14;
+interfaceLanguage ✓ within the owner-confirmed Chinese/English scope, 2026-12-10, gap 4)
 - Common (9): inputLanguages ✓ · pinyinScheme ✓ · chineseCharacters ✓ · switchKey ◐ ·
   candidateLayout ✓ · magicKey ✓ · outputLanguages ✓ · clipboardHistory ◐ (no targets tool → not recorded, gap 6) · autocomplete ✓
 - Input & keys (7): fuzzyPinyin ✓ · personalDictionaries ✓ · removedCandidates ✓ ·
@@ -419,9 +429,10 @@ Rime-folder spots gained their window controls + CLI/dump fields, desktop-verifi
 - Privacy (7): hideSensitive ✓ · wordsToHide ✓ · appsWithoutAI ◐ (WM_CLASS key space, gap 4) ·
   pageContext ◐ (selection reading's limits, gap 3) · learnEnglishWords ✓ · learned ◐ ·
   installID ✓
-- Interface (4): menuBarIcon ◐ · interfaceLanguage ◐ (untranslated strings stay English, gap 4) ·
+- Interface (4): menuBarIcon ◐ · interfaceLanguage ✓ (Chinese/English only, owner-confirmed
+  2026-12-10; runtime-composed strings and the CLI stay English by that decision, gap 4) ·
   iCloudSync eco · keyHints ✓
-- Advanced (5): typeOut ✓ · useSelection ◐ · previousAppSettings ◐ (WM_CLASS key space) ·
+- Advanced (5): typeOut ✓ · useSelection ◐ (selection reading's limits, gap 3) · previousAppSettings ◐ (WM_CLASS key space) ·
   configFile ✓ · rimeFolder ✓
 - AI (11): provider ✓ · model ✓ · apiKey ◐ (the Secret Service store's degradation, gap 1) · awsProfile ✓ · baseURL ✓ · testConnection ✓ ·
   rewriteStyles ✓ · improveTranslates ✓ · jargonList ◐ (the library is read and followed since round 14; no window control to open/edit it yet) · questionContinueIn ◐ (no signed-in CLI
@@ -436,20 +447,23 @@ Rime-folder spots gained their window controls + CLI/dump fields, desktop-verifi
   reply ◐ · note ◐ (Notion target resolvable in the window since round 14; a real token unverified, gap 8) · reminder ✓ (the due notification carries the reminder's own text over D-Bus, round 14) · js ✓ · tasks ◐ · settings ✓ · imessage eco · reportIssue ◐ · stats ✓
 - Plus (5): edit ✓ · custom ✓ · plugin ◐ · script ◐ · snippet ✓
 
-**Input behaviour — 40: ✓ 23 · ◐ 17 · eco 0 · ✗ 0**
+**Input behaviour — 40: ✓ 24 · ◐ 16 · eco 0 · ✗ 0**
 - ✓: full pinyin · shuangpin · the English word engine · candidate paging (index proof below) ·
   number selection · candidate deletion by right-click · candidate deletion by ⌃⌦ · deleted
   candidates persisting · word learning · the fuzzy-pinyin patch · the simplified/traditional patch (國家 typed round 14) · notices (the reminder's/agent's own words over D-Bus, round 14) · the schema list following the
   config · background deployment · drafts kept across focus · the Magic Key list and its filtering ·
   per-command panels · the clipboard panel for texts · on-device recognition (file-source
-  verified, gap 5) · session timers · copy/open outputs · English word learning · Quick （速成； ✓ on the condition its data is present — it ships in
+  verified, gap 5) · session timers · copy/open outputs · English word learning · the
+  password-field rule (unknown content type unread — safe-side semantics owner-confirmed
+  2026-12-10, gap 3) · Quick （速成； ✓ on the condition its data is present — it ships in
   the package's shared rime folder, gap 13; a pack-only install without the staged data has no Quick)
 - ◐: Zhuyin · Wubi · learned-word sync (manual only) · the
   shape-code patch · hands-free voice · the status menu (the IBus panel's, not our own) · the
   panel's input line (an IBus preedit) · composition over the XIM bridge (GTK XIM clients compose
   and commit; native Xt/Xlib XIM clients still receive Latin only — IBus's bridge, not the shell) ·
-  selection reading (unknown content type not read, gap 3) · selection replacement (likewise) ·
-  the password-field rule (safe-side semantics, gap 3) · ghost text (gap 10) · type-out (gap 11) ·
+  selection reading (clients telling no surrounding text, e.g. the XIM bridge, gap 3; the
+  unknown-content-type behaviour itself is owner-confirmed intended, not the ◐'s reason) ·
+  selection replacement (likewise) · ghost text (gap 10) · type-out (gap 11) ·
   hold-to-talk voice (microphone unverified, gap 5) · per-app learned starts (WM_CLASS key space) ·
   clipboard images (dimensions, no thumbnails, gap 6) ·
   voice live partials (re-recognition, not streaming, gap 5)
@@ -492,11 +506,16 @@ GNOME panel remains in the unverified scope at the top.)
 - ◐: an updater (check verified; installs arrive as packages, gap 13)
 - eco: the permission Doctor
 
-**Total — 148 items: ✓ 80 aligned · ◐ 62 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
-(33 + 7 + 23 + 11 + 6 = 80; 20 + 11 + 17 + 13 + 1 = 62; 80 + 62 + 5 + 1 = 148. Round 13 moved
+**Total — 148 items: ✓ 82 aligned · ◐ 60 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
+(34 + 7 + 24 + 11 + 6 = 82; 19 + 11 + 16 + 13 + 1 = 60; 82 + 60 + 5 + 1 = 148. Round 13 moved
 the `.deb`, the uninstall path and the clean-state acceptance from ◐ to ✓ (64 + 3 = 67);
 round 14 moved 13 more (the settings controls above, reminder + its firing + notices on the
 D-Bus notification path, and the simplified/traditional patch): 67 + 13 = 80, 75 − 13 = 62.
+The owner's 2026-12-10 confirmations moved 2 more — the password-field rule (rule 1's safe-side
+semantics confirmed as intended) and interfaceLanguage (rule 14's Chinese/English-only scope
+confirmed, its table completed to that scope): 80 + 2 = 82, 62 − 2 = 60. Selection
+reading/replacement did not move: their ◐ is the XIM/no-surrounding-text clients, which no
+confirmation removes.)
 Quick in the packaged build — round 13's open finding — is fixed and desktop-verified round 14:
 the selection attempted during librime's deployment had latched off for the field's life because
 level one never reported `.starting` and the engine was never invalidated; both signals are now
@@ -521,4 +540,5 @@ module split changes the install shape) stand over the line with those reasons r
 `RimeEngine`/`RimeServiceLinux`, the clipboard, voice and CLI helpers were split under it in this
 pass. Shipped Swift contains no `try!`/`as!` (a packaging test greps for them); the shell's
 user-facing strings go through `tr()`, the settings window through its translation table
-(untranslated strings stay English — interfaceLanguage's ◐), and the CLI is English-only.
+(structural text complete in Chinese/English — interfaceLanguage's confirmed scope, gap 4;
+runtime-composed strings stay English), and the CLI is English-only.

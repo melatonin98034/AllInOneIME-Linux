@@ -97,6 +97,56 @@ ZH = {
     "Restore candidate": "恢复所选候选",
     "Notion page or database link": "Notion 页面或数据库链接",
     "Test link": "测试链接", "Testing link…": "正在测试链接…",
+    # Frame titles, explanatory text, empty states and placeholders: the rest of the
+    # window's structural text. (Owner-confirmed 2026-12-10: the Linux interface is
+    # Chinese/English only — this table plus the English originals is the whole
+    # scope; strings composed at runtime and the CLI stay English, by that decision.)
+    "Agent (@agent)": "Agent（@agent）", "Custom commands": "自定义命令",
+    "Notes (@note)": "笔记（@note）", "Per-app profiles": "按应用的设置",
+    "Plugins": "插件", "Privacy": "隐私", "Rewrite styles (@improve)": "改写风格（@improve）",
+    "Script extensions": "脚本扩展", "Type-out": "逐字打出", "Updates": "更新",
+    "Custom command": "自定义命令", "Last Week": "上周",
+    "Folder (Obsidian or any)": "文件夹（Obsidian 或任意）",
+    "On": "开", "Off": "关", "Default": "默认",
+    "A row inserts": "选中一行即插入", "A suggestion row inserts": "选中建议行即插入",
+    "Also run with what follows": "连同后面的内容一起运行",
+    "Checking…": "正在检查…", "Folders looked in:": "查找的文件夹：",
+    "Insert templates (JSON)": "插入模板（JSON）",
+    "Prefix (suggestions)": "前缀（建议）", "Run the list again every": "每隔多久重新运行列表",
+    "Set on the Commands page": "在「命令」页设置",
+    "Shown in the command list (optional)": "在命令列表中显示（可选）",
+    "Takes the page along (Chrome)": "带上页面内容（Chrome）",
+    "…from this many characters": "…从这么多字起",
+    "AllInOneIME Cloud and Apple Intelligence aren't offered on Linux.":
+        "Linux 版不提供 AllInOneIME Cloud 与 Apple Intelligence。",
+    "At each pause in typing, what is before the caret is asked of the provider chosen above (Tab puts the suggestion in). With AllInOneIME Cloud or Apple picked on the Mac it stays on that Mac; neither is offered here.":
+        "每次打字停顿时，光标前的内容会交给上面选的服务商续写（Tab 把建议填入）。在 Mac 上选了 AllInOneIME Cloud 或 Apple 的，只留在那台 Mac 上；这里都不提供。",
+    "Counts are kept on this device only, in the week's own file; never what was typed.":
+        "计数只保存在本机本周自己的文件里；从不记录打过什么。",
+    "Hold the right Ctrl to dictate: speech is recognized on this machine by whisper.cpp (its small model), never uploaded. Hands-free is a Mac fn-pair feature; the limit below is kept for the shared config.":
+        "按住右 Ctrl 说话：语音由本机的 whisper.cpp（small 模型）识别，从不上传。免提是 Mac 上 fn 键组合的功能；下面的上限是为共享配置保留的。",
+    "No custom commands yet.": "还没有自定义命令。",
+    "No extensions yet. Put scripts or extension bundles in a folder below.":
+        "还没有扩展。把脚本或扩展包放进下面的文件夹。",
+    "No per-app profiles.": "还没有按应用的设置。",
+    "No plugins yet. Plugins are ready-made commands, like @stock for stock quotes.":
+        "还没有插件。插件是现成的命令，比如查股价的 @stock。",
+    "Once saved, type the Magic Key and its name at the start of any text field, like the built-in commands.":
+        "保存后，在任何文本框开头打魔术键加它的名字，就像内置命令一样用。",
+    "Results are typed out character by character, as on the Mac; these are the same settings the Mac writes.":
+        "结果会逐字打出，和 Mac 上一样；这些就是 Mac 写入的同一份设置。",
+    "The engine checks the signed update manifest once a day; a new version arrives as a new package (About → Check for updates).":
+        "引擎每天检查一次带签名的更新清单；新版本以新安装包形式提供（关于 → 检查更新）。",
+    "Your own words for pinyin, kept on this machine in Rime's user folder (the core's personal-dictionary store). Adding or removing one redeploys the dictionary at the input method's next focus — Chinese input pauses while it compiles.":
+        "你自己的拼音词，保存在本机 Rime 用户文件夹里（Core 的个人词典存储）。增删词条会在输入法下次获得焦点时重新部署词典——编译期间中文输入会暂停。",
+    "Paste a key, then Save key": "粘贴密钥，然后保存密钥",
+    "Paste an integration token, then Save token": "粘贴集成令牌，然后保存令牌",
+    "Bedrock, say (comma-separated for several)": "比如 Bedrock（多个用逗号分隔）",
+    "Default — a color's name or #RRGGBB": "默认——颜色名或 #RRGGBB",
+    "Default — a symbol's name or one emoji": "默认——符号名或一个 emoji",
+    "Letters only, e.g. py": "只用字母，比如 py",
+    "Shown redacted (host only). Type a full new address to change it; leave it as shown to keep it; empty it to clear it.":
+        "已脱敏显示（只有主机名）。输入完整的新地址可更改；保持原样则不变；清空则清除。",
 }
 
 
@@ -126,6 +176,31 @@ def translate_tree(widget, to_chinese=True):
         convert(widget.get_label, widget.set_label)
     if isinstance(widget, Gtk.Window):
         convert(widget.get_title, widget.set_title)
+    if isinstance(widget, Gtk.Entry):
+        convert(widget.get_placeholder_text, widget.set_placeholder_text)
+    if isinstance(widget, Gtk.ComboBoxText):
+        # The combo's model rows are (text, id) — column 0 is the shown text,
+        # column 1 the id `append(id, text)` was given. Only a text the table
+        # knows is translated, so provider/agent/language names pass through
+        # untouched, and the original is remembered per row for the switch back.
+        model = widget.get_model()
+        if model is not None:
+            originals = getattr(widget, "_aioime_combo_originals", None)
+            if to_chinese:
+                if originals is None:
+                    originals = {}
+                    widget._aioime_combo_originals = originals
+                for row in model:
+                    if row[0] in ZH:
+                        # A refill rebuilds the rows in English, so the original
+                        # is re-recorded, never kept from an older fill.
+                        originals[row.path[0]] = row[0]
+                        row[0] = ZH[row[0]]
+            elif originals:
+                for row in model:
+                    if row.path[0] in originals:
+                        row[0] = originals[row.path[0]]
+                del widget._aioime_combo_originals
     get_children = getattr(widget, "get_children", None)
     if get_children:
         for child in get_children():
