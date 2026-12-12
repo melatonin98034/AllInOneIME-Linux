@@ -6,9 +6,10 @@ import Glibc
 
 extension Platform {
     /// Linux's: the core's neutral defaults where they already fit (QuickJS for scripts, Foundation's process
-    /// launcher, the system file ops, the heuristic language identifier, the date rules alone), and this shell's own
+    /// launcher, the system file ops, the heuristic language identifier), and this shell's own
     /// where they don't: the small values in a file (`FileKeyValueStore`), the keys named as Linux names them
-    /// (Ctrl, not ⌘), the user's languages from the locale, and the secret store on the desktop's Secret Service
+    /// (Ctrl, not ⌘), the user's languages from the locale, the days written relative to today for
+    /// reminders (`LinuxRelativeDays`: the core's date rules alone don't read 明天 or "tomorrow"), and the secret store on the desktop's Secret Service
     /// (`APIKeys.Keychain.secretService`: gnome-keyring or another keyring keeps the API keys, as the login
     /// keychain keeps them on the Mac; with no keyring answering it degrades to the core's unavailable behaviour,
     /// and a key can still come from the login environment).
@@ -22,6 +23,7 @@ extension Platform {
         platform.secrets = .secretService
         platform.terms = .linux
         platform.userLanguages = LocaleUserLanguages()
+        platform.dates = LinuxRelativeDays()
         return platform
     }
 }
