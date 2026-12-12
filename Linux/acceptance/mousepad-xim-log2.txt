@@ -1,0 +1,44 @@
+
+(mousepad:39101): dbind-WARNING **: 20:02:14.591: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+
+** (mousepad:39101): WARNING **: 20:02:18.445: Invalid change to preedit string, first=0 length=10 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:18.509: Invalid change to preedit string, first=0 length=11 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:18.584: Invalid change to preedit string, first=0 length=12 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:18.660: Invalid change to preedit string, first=0 length=14 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:18.737: Invalid change to preedit string, first=0 length=15 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:26.729: Invalid change to preedit string, first=0 length=16 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:27.234: Invalid change to preedit string, first=0 length=10 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:27.574: Invalid change to preedit string, first=0 length=10 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:28.119: Invalid change to preedit string, first=0 length=10 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.180: Invalid change to preedit string, first=0 length=11 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.241: Invalid change to preedit string, first=0 length=12 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.302: Invalid change to preedit string, first=0 length=13 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.362: Invalid change to preedit string, first=0 length=14 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.424: Invalid change to preedit string, first=0 length=15 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.484: Invalid change to preedit string, first=0 length=16 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:29.546: Invalid change to preedit string, first=0 length=17 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:30.419: Invalid change to preedit string, first=0 length=18 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:30.454: Invalid change to preedit string, first=0 length=18 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:30.597: Invalid change to preedit string, first=0 length=18 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:30.746: Invalid change to preedit string, first=0 length=18 (orig length == 0)
+
+** (mousepad:39101): WARNING **: 20:02:30.896: Invalid change to preedit string, first=0 length=18 (orig length == 0)

@@ -1,0 +1,15 @@
+{"time": "19:07:28", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错我们出去走走把"}
+{"time": "19:07:41", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 2, "last_user_excerpt": "今天天气怎么样"}
+{"time": "19:29:07", "path": "/v1/chat/completions", "model": null, "stream": null, "authorization_present": false, "messages": 0, "last_user_excerpt": ""}
+{"time": "19:33:14", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "@improve"}
+{"time": "19:36:29", "path": "/v1/chat/completions", "model": null, "stream": null, "authorization_present": false, "messages": 0, "last_user_excerpt": ""}
+{"time": "20:00:04", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "world"}
+{"time": "20:02:30", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 2, "last_user_excerpt": "<instruction>improve: @improve</instruction>\n<text>\nworld\n</text>"}
+{"time": "20:23:50", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "world"}
+{"time": "20:24:16", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "jintian tianqi zenmeyang"}
+{"time": "20:24:57", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "jintian tianqi zenmeyang@jintian tianqi zenmeyang"}
+{"time": "20:45:16", "path": "/v1/chat/completions", "model": "stub-2", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错"}
+{"time": "20:51:19", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错我们出去走走把"}
+{"time": "20:51:33", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 2, "last_user_excerpt": "今天天气怎么样"}
+{"time": "21:13:18", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错"}
+{"time": "21:16:12", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错"}

@@ -1,0 +1,5 @@
+module CRimeLinux [system] {
+    header "shim.h"
+    link "rime"
+    export *
+}

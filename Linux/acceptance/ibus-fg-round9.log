@@ -1,0 +1,61 @@
+
+(ibus-ui-gtk3:64201): dbind-WARNING **: 22:28:01.700: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+
+(ibus-extension-gtk3:64204): dbind-WARNING **: 22:28:01.710: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:28:01.714: panel.vala:339: XDG_CURRENT_DESKTOP is not exported in your desktop session.
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:28:01.714: panel.vala:342: If you launch KDE5 on xterm, export XDG_CURRENT_DESKTOP=KDE before launch KDE5.
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:28:01.815: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: removed a candidate (2 characters)
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:33:03.078: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: removed a candidate (2 characters)
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:34:06.789: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:34:30.235: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:35:06.862: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:36:20.036: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: Translate as You Type on (a long press of Shift)
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: @reminder: adding one with a time
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: @reminder: added
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: Translate as You Type on (a long press of Shift)
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: @reminder: adding one with no date
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: @reminder: added
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:43:42.512: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.
+allinoneime-linux: librime 1.16.1 started, deploying in the background
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+com.allinoneime.inputmethod.AllInOneIME [ime] notice: commands hidden, their program isn't installed: 2
+
+(ibus-ui-gtk3:64201): IBUS-WARNING **: 22:45:32.558: ibus_bus_call_sync: org.freedesktop.DBus.Properties.Get: GDBus.Error:org.freedesktop.DBus.Error.Failed: No global engine.

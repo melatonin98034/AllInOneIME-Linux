@@ -1,0 +1,26 @@
+
+(mousepad:39350): dbind-WARNING **: 20:03:25.684: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+
+** (mousepad:39350): WARNING **: 20:03:38.618: Invalid change to preedit string, first=0 length=1 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:03:38.683: Invalid change to preedit string, first=0 length=2 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:03:38.743: Invalid change to preedit string, first=0 length=3 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:03:38.804: Invalid change to preedit string, first=0 length=4 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:03:38.865: Invalid change to preedit string, first=0 length=5 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:03:38.926: Invalid change to preedit string, first=0 length=6 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:03:39.815: Invalid change to preedit string, first=0 length=7 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:04:02.611: Invalid change to preedit string, first=0 length=1 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:04:02.687: Invalid change to preedit string, first=0 length=2 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:04:02.762: Invalid change to preedit string, first=0 length=4 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:04:02.840: Invalid change to preedit string, first=0 length=5 (orig length == 0)
+
+** (mousepad:39350): WARNING **: 20:04:11.716: Invalid change to preedit string, first=0 length=6 (orig length == 0)

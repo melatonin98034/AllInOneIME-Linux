@@ -1,0 +1,49 @@
+select tab General -> True
+allinoneime-settings | frame | 'AllInOneIME Settings' ext=(29, 19, 662, 861) sensitive=True
+allinoneime-settings | page tab | 'AI' ext=(61, 55, 30, 30) sensitive=True
+allinoneime-settings | page tab | 'General' ext=(123, 55, 49, 30) sensitive=True
+allinoneime-settings | combo box | 'Follow the system' ext=(179, 183, 150, 34) sensitive=True
+allinoneime-settings | label | 'Interface language' ext=(51, 183, 118, 34) sensitive=True
+allinoneime-settings | combo box | 'Chinese' ext=(179, 141, 150, 34) sensitive=True
+allinoneime-settings | label | 'Start input' ext=(51, 141, 118, 34) sensitive=True
+allinoneime-settings | combo box | '@' ext=(179, 99, 150, 34) sensitive=True
+allinoneime-settings | label | 'Magic Key' ext=(51, 99, 118, 34) sensitive=True
+allinoneime-settings | label | 'Chinese and English are on for a new install and fields start in Chinese, so pinyin types at once; uncheck Chinese (or set Start input to English) if you type English only.' ext=(51, 227, 618, 38) sensitive=True
+allinoneime-settings | check box | 'Chinese (zh)' ext=(60, 303, 608, 23) sensitive=True
+allinoneime-settings | check box | 'English (en)' ext=(60, 330, 608, 23) sensitive=True
+allinoneime-settings | check box | 'French (fr)' ext=(60, 357, 608, 23) sensitive=True
+allinoneime-settings | check box | 'Korean (ko)' ext=(60, 384, 608, 23) sensitive=True
+allinoneime-settings | check box | 'Hindi (hi)' ext=(60, 411, 608, 23) sensitive=True
+allinoneime-settings | label | 'Input languages' ext=(51, 275, 100, 19) sensitive=True
+allinoneime-settings | spin button | '' ext=(195, 487, 118, 34) sensitive=True text='20'
+allinoneime-settings | label | 'Keep at most' ext=(51, 487, 134, 34) sensitive=True
+allinoneime-settings | toggle button | '' ext=(195, 453, 50, 26) sensitive=True
+allinoneime-settings | label | 'Clipboard history (⌃V)' ext=(51, 453, 134, 26) sensitive=True
+allinoneime-settings | combo box | 'Follow the system' ext=(136, 601, 227, 34) sensitive=True
+allinoneime-settings | label | 'Characters' ext=(60, 601, 66, 34) sensitive=True
+allinoneime-settings | combo box | 'Full pinyin' ext=(136, 559, 227, 34) sensitive=True
+allinoneime-settings | label | 'Typing' ext=(60, 559, 66, 34) sensitive=True
+allinoneime-settings | label | 'Fuzzy pinyin' ext=(60, 641, 600, 19) sensitive=True
+allinoneime-settings | check box | 'uan ↔ uang' ext=(161, 747, 99, 23) sensitive=True
+allinoneime-settings | check box | 'ian ↔ iang' ext=(60, 747, 89, 23) sensitive=True
+allinoneime-settings | check box | 'in ↔ ing' ext=(272, 720, 75, 23) sensitive=True
+allinoneime-settings | check box | 'en ↔ eng' ext=(161, 720, 99, 23) sensitive=True
+allinoneime-settings | check box | 'an ↔ ang' ext=(60, 720, 89, 23) sensitive=True
+allinoneime-settings | check box | 'r ↔ l' ext=(272, 693, 75, 23) sensitive=True
+allinoneime-settings | check box | 'f ↔ h' ext=(161, 693, 99, 23) sensitive=True
+allinoneime-settings | check box | 'n ↔ l' ext=(60, 693, 89, 23) sensitive=True
+allinoneime-settings | check box | 's ↔ sh' ext=(272, 666, 75, 23) sensitive=True
+allinoneime-settings | check box | 'c ↔ ch' ext=(161, 666, 99, 23) sensitive=True
+allinoneime-settings | check box | 'z ↔ zh' ext=(60, 666, 89, 23) sensitive=True
+allinoneime-settings | label | 'Rime folder' ext=(60, 776, 72, 34) sensitive=True
+allinoneime-settings | label | '/home/r20/.config/allinoneime/rime' ext=(140, 776, 403, 34) sensitive=True
+allinoneime-settings | push button | 'Open folder' ext=(551, 776, 109, 34) sensitive=True
+allinoneime-settings | label | 'Chinese typing' ext=(51, 531, 91, 19) sensitive=True
+allinoneime-settings | label | 'Translate to (output languages)' ext=(51, 829, 191, 19) sensitive=True
+allinoneime-settings | scroll bar | '' ext=(673, 89, 6, 748) sensitive=True
+allinoneime-settings | page tab | 'Dictionary' ext=(204, 55, 63, 30) sensitive=True
+allinoneime-settings | page tab | 'Commands' ext=(299, 55, 69, 30) sensitive=True
+allinoneime-settings | page tab | 'This Week' ext=(400, 55, 62, 30) sensitive=True
+allinoneime-settings | page tab | 'More' ext=(494, 55, 33, 30) sensitive=True
+allinoneime-settings | page tab | 'About' ext=(559, 55, 38, 30) sensitive=True
+allinoneime-settings | label | '' ext=(40, 846, 640, 19) sensitive=True

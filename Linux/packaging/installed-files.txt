@@ -1,0 +1,25 @@
+# What the from-source install (IBus/Makefile's `make install`, via install.sh) puts down, one path per
+# line: <kind> <path>. uninstall.sh removes exactly these; check-package.sh asserts the Makefile, this
+# list and the .deb agree, so an install/uninstall drift fails a check instead of stranding a file.
+#
+#   file       a regular file the install owns
+#   dir        a directory tree the install owns whole (removed recursively)
+#   purge-dir  removed only with PURGE_VOICE=1 (the from-source voice assets; the allinoneime-voice
+#              package's /usr/share/allinoneime/voice is never listed here and never touched)
+#   empty-dir  a parent folder the install created for its own tree: removed only where it is
+#              empty by then (rmdir), so a tree another package still owns keeps its parent
+#
+# The .deb carries the same paths except the purge-dir (voice is its own package) plus its carried
+# runtime under /usr/lib/allinoneime and its docs under /usr/share/doc/allinoneime, which dpkg owns.
+file /usr/libexec/allinoneime-ibus
+file /usr/libexec/allinoneime-config
+file /usr/libexec/allinoneime-settings
+file /usr/libexec/allinoneime-firstrun
+dir /usr/libexec/AllInOneIME-Core_AllInOneIMECore.bundle
+file /usr/share/ibus/component/allinoneime.xml
+file /usr/share/applications/allinoneime-settings.desktop
+file /etc/xdg/autostart/allinoneime-reminders.desktop
+dir /usr/share/allinoneime/rime
+purge-dir /usr/local/share/allinoneime/voice
+empty-dir /usr/share/allinoneime
+empty-dir /usr/local/share/allinoneime

@@ -1,0 +1,4 @@
+
+(mousepad:9926): dbind-WARNING **: 20:23:58.576: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+
+** (mousepad:9926): WARNING **: 20:24:04.505: Invalid change to preedit string, first=0 length=1 (orig length == 0)

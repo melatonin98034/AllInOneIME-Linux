@@ -1,0 +1,21 @@
+signal time=1796835761.847528 sender=org.freedesktop.DBus -> destination=:1.12 serial=2 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired
+   string ":1.12"
+signal time=1796835761.847586 sender=org.freedesktop.DBus -> destination=:1.12 serial=4 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameLost
+   string ":1.12"
+signal time=1796835761.847597 sender=org.freedesktop.DBus -> destination=(null destination) serial=19 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameOwnerChanged
+   string ":1.12"
+   string ":1.12"
+   string ""
+signal time=1796835778.062631 sender=:1.8 -> destination=(null destination) serial=48 path=/org/xfce/mousepad/window/1; interface=org.gtk.Actions; member=Changed
+   array [
+   ]
+   array [
+      dict entry(
+         string "edit.undo"
+         boolean true
+      )
+   ]
+   array [
+   ]
+   array [
+   ]

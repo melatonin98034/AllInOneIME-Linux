@@ -1,0 +1,20 @@
+== round11 pre-state survey 2026-12-10T00:10:56+00:00
+-- dpkg allinoneime:
+dpkg-query: no packages found matching allinoneime
+-- /usr/libexec allinoneime files:
+(none)
+-- component xml:
+ls: cannot access '/usr/share/ibus/component/allinoneime.xml': No such file or directory
+-- /usr/local librime:
+(none)
+-- pkg-config rime:
+Package rime was not found in the pkg-config search path.
+-- /usr/share/allinoneime:
+ls: cannot access '/usr/share/allinoneime': No such file or directory
+-- /usr/local/share/allinoneime:
+ls: cannot access '/usr/local/share/allinoneime': No such file or directory
+-- /root/.config/allinoneime:
+ls: cannot access '/root/.config/allinoneime': No such file or directory
+-- /home/hatch/.config/allinoneime:
+config.json
+-- ibus/mousepad/openbox binaries:

@@ -1,0 +1,7 @@
+signal time=1796850902.830425 sender=org.freedesktop.DBus -> destination=:1.28 serial=2 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired
+   string ":1.28"
+signal time=1796850902.830500 sender=org.freedesktop.DBus -> destination=:1.28 serial=4 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameLost
+   string ":1.28"
+method call time=1796850913.758066 sender=:1.29 -> destination=org.freedesktop.Notifications serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=GetServerInformation
+method call time=1796850913.760564 sender=:1.30 -> destination=org.freedesktop.Notifications serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=GetServerInformation
+method call time=1796850913.762579 sender=:1.31 -> destination=org.freedesktop.Notifications serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=GetServerInformation

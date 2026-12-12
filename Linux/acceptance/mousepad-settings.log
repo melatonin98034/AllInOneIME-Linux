@@ -1,0 +1,2 @@
+
+(mousepad:16852): dbind-WARNING **: 20:45:03.482: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files

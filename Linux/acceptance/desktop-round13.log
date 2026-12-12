@@ -1,0 +1,5 @@
+--- ibus engines known (allinoneime?) ---
+  allinoneime - AllInOneIME
+  table:wubi-haifeng86 - WuBiHaifeng86
+--- set current engine ---
+current engine: allinoneime

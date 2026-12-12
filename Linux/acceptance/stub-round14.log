@@ -1,0 +1,1 @@
+{"time": "01:34:17", "path": "/v1/chat/completions", "model": "stub-1", "stream": true, "authorization_present": true, "messages": 14, "last_user_excerpt": "今天天气不错我们出去走走把"}

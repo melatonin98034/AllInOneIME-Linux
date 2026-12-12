@@ -1,0 +1,6 @@
+--- ibus engines known (allinoneime?) ---
+  allinoneime - AllInOneIME
+  xkb:ph:colemak:eng - Filipino (Colemak, Latin)
+--- set current engine ---
+current engine: allinoneime
+done
