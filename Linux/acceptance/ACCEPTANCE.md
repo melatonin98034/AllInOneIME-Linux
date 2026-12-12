@@ -1733,3 +1733,45 @@ positions already on PR #1, not by the comments' original suggestions where thos
 - Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: these were bug fixes inside items whose
   ◐ reasons (cloud endpoint, microphone, Wayland, XIM) still stand; no item was promoted
   without evidence. Nothing in Core or the macOS shell was touched.
+
+## Round 16 — install-test fixes (10 problems from the packaged install test)
+
+The owner had the packaged build (round 15's .deb) installed and hunted for problems; ten were
+found and all ten fixed here, each re-verified on the rebuilt package by its original
+reproduction. Nothing in Core or the macOS shell was touched; the fixes are the Linux shell
+(`LinuxInstallFixes.swift`, bridge hooks, no-prompt secret access) and the settings window.
+
+- **Tests**: `swift test` **271/271** (256 baseline + 15 new in
+  `InstallTestFixesEngineTests`); settings Python suite **34/34** (16 + 18 new).
+- **Main .deb rebuilt** (69,451,836 bytes; check-package ok) and clean-installed on a fresh VM
+  (no package, no config, no voice package, Xvfb + openbox + IBus 1.5.29 + mousepad):
+  1. Fresh `@improve` (hosted default, no key): panel shows "⚠︎ No API key for the Claude API:
+     add one in the settings · Space / Enter retry · 0 original · Esc back" — the reason, not
+     silence. Settings AI page marks hosted unavailable and says what to pick.
+  2. `config.json` corrupted: the field shows "The config file couldn't be read
+     (/root/.config/allinoneime/config.json); default settings are in use until it's fixed or
+     removed"; Settings opens with the error banner (path, CLI error, remedy, Try again) over
+     greyed fields. Restoring the file recovers typing (`nihao` → 你好).
+  3. Voice on, no voice package, hold right Ctrl: "Dictation unavailable: the voice package
+     (allinoneime-voice) isn't installed".
+  4. Clean HOME, secret service up, no default keyring, first typing: no keyring-creation
+     dialog, no keystrokes stolen. (Opening Settings/first-run still asks to create the
+     keyring — that is the user-initiated key-storage path, unchanged.)
+  5. Characters switched taiwan/simplified while the field keeps focus: the change reaches
+     the same field — first keys during the redeploy show the loading notice, then `guojia`
+     gives 國家 (taiwan) and 国家 (simplified) in that same field, no new tab/refocus.
+  6. `scheme wubi86`: fresh focus shows "Wubi 86 data isn't installed, so full pinyin is used
+     for now (pick another typing method in Settings)"; Settings annotates wubi86/bopomofo
+     unavailable and refuses a new pick.
+  7. Cold deployment, first typing `shi`: "Loading the dictionaries, one moment", letters held
+     (field empty), never committed as English.
+  8. `@note hello16`: "Saved to "notes"", file in `~/.local/share/allinoneime/notes/`;
+     Settings shows the default as "Notes folder (local Markdown)".
+  9. Settings switches at natural width (50 px in the Gtk smoke test), no blue bars.
+  10. Clipboard history first showing: "Kept on this device only; turn it off in Settings →
+      General → Clipboard history".
+- **Not verified here**: a real microphone, a real cloud provider/CLI sign-in (no key; the
+  no-key failure path is what was verified), Wayland/GNOME on a real compositor — the same
+  external gates as before.
+- Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: bug fixes inside items whose ◐ reasons
+  still stand; no item promoted without evidence.

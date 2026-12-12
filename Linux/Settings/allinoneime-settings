@@ -16,8 +16,9 @@ link's Test, plugins and script extensions), This Week (the week's counts, read-
 (voice, rewrite styles, privacy and redaction, per-app profiles, suggestions, type-out, updates)
 and About — plus a Dictionary page (the personal dictionary's entries, where the Mac's Settings
 → Input → Chinese holds them in imported files; the store behind both is the core's — and the
-English words and removed candidates beside them). What has no Linux counterpart (Apple Notes
-as a note destination, Raycast script discovery, iCloud sync…) is left out rather than faked;
+English words and removed candidates beside them). What has no Linux counterpart (the Apple
+Notes app itself — `@note`'s default destination here is a local Markdown folder instead —
+Raycast script discovery, iCloud sync…) is left out rather than faked;
 ../PARITY.md's gap 4 records which and why.
 """
 
@@ -107,6 +108,11 @@ ZH = {
     "Script extensions": "脚本扩展", "Type-out": "逐字打出", "Updates": "更新",
     "Custom command": "自定义命令", "Last Week": "上周",
     "Folder (Obsidian or any)": "文件夹（Obsidian 或任意）",
+    "Notes folder (local Markdown)": "Notes 文件夹（本地 Markdown）",
+    "Try again": "重试",
+    "Wubi 86 and Zhuyin (bopomofo) aren't included in the Linux package yet, so they "
+    "can't be picked here; picking one would silently fall back to full pinyin.":
+        "五笔 86 和注音的数据尚未包含在 Linux 安装包中，这里不能选；选了会静默回退到全拼。",
     "On": "开", "Off": "关", "Default": "默认",
     "A row inserts": "选中一行即插入", "A suggestion row inserts": "选中建议行即插入",
     "Also run with what follows": "连同后面的内容一起运行",
@@ -226,6 +232,56 @@ def system_language_is_chinese():
 #: The providers the Linux shell can use: the hosted cloud needs its sign-in and Apple's model is
 #: Apple's; neither is offered here (the Mac greys Apple's out the same way when it can't be used).
 OFFERED = ["bedrock", "anthropic", "gemini", "openai"]
+
+#: Friendly names for the providers a shared config may name but this platform can't use, so
+#: the window says what `hosted`/`apple` are instead of showing a bare id as the default.
+PROVIDER_NAMES = {"hosted": "AllInOneIME Cloud", "apple": "Apple Intelligence"}
+
+#: Typing schemes whose Rime data isn't in the Linux package yet: the dump still lists them
+#: (the core's own list), but picking one silently falls back to full pinyin, so the window
+#: marks them unavailable and won't let a save pick one. Drop an id here when its data ships.
+UNAVAILABLE_SCHEMES = {"wubi86", "bopomofo"}
+SCHEME_NAMES = {"wubi86": "Wubi 86", "bopomofo": "Zhuyin (bopomofo)"}
+
+
+def make_switch():
+    """A switch at its natural width. A bare `Gtk.Switch` fills its grid cell, and the
+    cell's column is as wide as the hexpanding entry/combo in another row — so the switch
+    stretched into a full-width blue bar. Start-aligned and not expanding, it stays a
+    switch wherever it is put (grid or box row)."""
+    switch = Gtk.Switch()
+    switch.set_halign(Gtk.Align.START)
+    switch.set_valign(Gtk.Align.CENTER)
+    switch.set_hexpand(False)
+    return switch
+
+
+def default_config_path():
+    """Where the config lives when the dump never got to say (`about.configPath`): the
+    same `$XDG_CONFIG_HOME/allinoneime/config.json` the core reads."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "allinoneime", "config.json")
+
+
+def dump_error_banner(detail, config_path, chinese=False):
+    """The banner over the pages when `dump` can't be read (a damaged config.json, say):
+    what happened, which file, what the tool said, and what to do — the fields below are
+    empty/defaults then, and must not read as the user's saved settings or be saved over
+    them. Composed at runtime (path and detail vary), so it carries both languages itself
+    rather than going through the ZH table."""
+    detail = (detail or "").strip()[:500] or "no answer"
+    if chinese:
+        return ("⚠ 读不到你的设置。配置文件可能已损坏，下面的字段是空的或默认值——"
+                "不是你保存的设置，此时保存可能会覆盖它们。\n"
+                "配置文件：{}\n工具报错：{}\n"
+                "请修复或恢复该文件；或把它移到别处（保留副本）后重新打开设置，"
+                "从默认值开始。然后点「重试」。").format(config_path, detail)
+    return ("⚠ Couldn't read your settings. The config file may be damaged, so the fields "
+            "below are empty or defaults — they don't show your saved settings, and saving "
+            "could overwrite them.\n"
+            "Config: {}\nThe tool said: {}\n"
+            "Fix or restore that file, or move it aside (keep a copy) and reopen Settings "
+            "to start from defaults. Then choose Try again.").format(config_path, detail)
 
 BACKEND_LABELS = {
     "provider": "The AI provider above",
@@ -353,7 +409,9 @@ def normalize_data(raw):
             "pageContext": bool(agent.get("pageContext")),
         },
         "notes": {
-            "destination": notes.get("destination") or "folder",
+            # The core's default destination; on Linux the engine saves it to a local
+            # Markdown folder (its system destination in place of Apple Notes).
+            "destination": notes.get("destination") or "notes",
             "folder": notes.get("folder") or "",
             "notionLabel": notes.get("notionLabel"),
             "notionTokenSet": bool(notes.get("notionTokenSet")),
@@ -479,11 +537,25 @@ class SettingsWindow(Gtk.Window):
         if page in PAGES:
             notebook.set_current_page(PAGES.index(page))
 
+        # The error banner over the pages, hidden until a dump can't be read (a damaged
+        # config): the pages under it are greyed out then, so empty/default fields can't
+        # be saved over the real settings; Try again re-reads the dump once it's fixed.
+        self.error_banner = Gtk.Label(label="", xalign=0)
+        self.error_banner.set_line_wrap(True)
+        self.error_banner.set_selectable(True)
+        retry = Gtk.Button(label="Try again")
+        retry.connect("clicked", lambda _b: self.refresh())
+        self.error_banner_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.error_banner_row.pack_start(self.error_banner, True, True, 0)
+        self.error_banner_row.pack_start(retry, False, False, 0)
+        self.error_banner_row.set_no_show_all(True)
+
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_top(10)
         box.set_margin_bottom(10)
         box.set_margin_start(10)
         box.set_margin_end(10)
+        box.pack_start(self.error_banner_row, False, False, 0)
         box.pack_start(notebook, True, True, 0)
         box.pack_start(self.status, False, False, 0)
         self.add(box)
@@ -650,13 +722,40 @@ class SettingsWindow(Gtk.Window):
     def say(self, message, failed=False):
         self.status.set_text(("⚠ " if failed else "") + message)
 
+    def show_dump_error(self, detail):
+        """A dump that couldn't be read: the banner says so (which file, what the tool
+        said, what to do) and the pages grey out, instead of blank fields that read as
+        the settings and could be saved over them."""
+        path = (self.data.get("about") or {}).get("configPath") or default_config_path()
+        banner = getattr(self, "error_banner", None)
+        if banner is not None:
+            banner.set_text(dump_error_banner(detail, path,
+                                              chinese=self.language() == "zh"))
+        row = getattr(self, "error_banner_row", None)
+        if row is not None:
+            for child in row.get_children():
+                child.show()
+            row.show()
+        notebook = getattr(self, "notebook", None)
+        if notebook is not None:
+            notebook.set_sensitive(False)
+
+    def hide_dump_error(self):
+        row = getattr(self, "error_banner_row", None)
+        if row is not None:
+            row.hide()
+        notebook = getattr(self, "notebook", None)
+        if notebook is not None:
+            notebook.set_sensitive(True)
+
     def refresh(self, pages=None):
         """Re-read the dump off the UI thread and refill the pages — all of
         them (`pages=None`, at startup), or only the ones named, so a save
         on one page never discards unsaved edits on another. The data is
-        re-read either way. A dump that fails, isn't JSON, or is missing
-        keys shows what can be shown (`normalize_data`) and says the rest —
-        it never crashes the window or blanks the settings."""
+        re-read either way. A dump that fails or isn't JSON (a damaged
+        config, say) puts the error banner over greyed-out pages instead
+        of blank fields; missing keys show defaults (`normalize_data`).
+        It never crashes the window."""
         if self._refreshing:
             if pages is None:
                 self._refresh_pending = "all"
@@ -670,18 +769,26 @@ class SettingsWindow(Gtk.Window):
             self._refreshing = False
             if not ok:
                 self.say("allinoneime-config dump failed: " + (err or out), failed=True)
+                self.show_dump_error(err or out)
             else:
                 try:
                     raw = json.loads(out)
                 except ValueError:
                     self.say("allinoneime-config dump didn't answer with JSON; "
                              "showing the last settings read.", failed=True)
+                    self.show_dump_error(
+                        "allinoneime-config dump didn't answer with JSON: " + out)
                     raw = None
                 if raw is not None:
                     if not isinstance(raw, dict):
                         self.say("allinoneime-config dump answered with something "
                                  "unexpected; showing defaults where it had no values.",
                                  failed=True)
+                        self.show_dump_error(
+                            "allinoneime-config dump answered with something unexpected: "
+                            + out)
+                    else:
+                        self.hide_dump_error()
                     self.data = normalize_data(raw)
                     fills = {"ai": self.fill_ai, "general": self.fill_general,
                              "dictionary": self.fill_dictionary,
@@ -722,6 +829,7 @@ class SettingsWindow(Gtk.Window):
             label="AllInOneIME Cloud and Apple Intelligence aren't offered on Linux.", xalign=0
         )
         self.provider_note = note
+        note.set_line_wrap(True)
         note.get_style_context().add_class("dim-label")
         grid.attach(note, 1, 1, 1, 1)
         page.pack_start(grid, False, False, 0)
@@ -800,7 +908,7 @@ class SettingsWindow(Gtk.Window):
         ghost_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         ghost_row.pack_start(Gtk.Label(label="Suggest the rest of the sentence, in grey", xalign=0),
                              False, False, 0)
-        self.autocomplete_switch = Gtk.Switch()
+        self.autocomplete_switch = make_switch()
         ghost_row.pack_start(self.autocomplete_switch, False, False, 0)
         ghost_box.pack_start(ghost_row, False, False, 0)
         ghost_note = Gtk.Label(
@@ -873,11 +981,24 @@ class SettingsWindow(Gtk.Window):
         for name in OFFERED:
             self.provider_combo.append(name, name)
         if current not in OFFERED:
+            # Named for what it is (hosted is AllInOneIME Cloud, the fresh-install
+            # default a new user would otherwise see picked with no explanation), and
+            # the note says what to do: pick a provider this platform can use.
+            name = PROVIDER_NAMES.get(current)
+            label = "{} ({})".format(name, current) if name else current
             self.provider_combo.append(
-                current, "{} — unavailable on this platform （此平台不可用）".format(current))
-            self.provider_note.set_text(
-                "The config names {}, which is unavailable on this platform （此平台不可用）; "
-                "it is kept as it is until you pick another provider.".format(current))
+                current, "{} — unavailable on this platform （此平台不可用）".format(label))
+            if self.language() == "zh":
+                self.provider_note.set_text(
+                    "配置里选的是 {}，此平台不可用；这里要用 AI，请在上面选 bedrock、"
+                    "anthropic、gemini 或 openai，并在下面填它的密钥。在你改选之前，"
+                    "保存的服务商保持不变。".format(label))
+            else:
+                self.provider_note.set_text(
+                    "The config names {}, which is unavailable on this platform "
+                    "（此平台不可用）; to use AI here, pick bedrock, anthropic, gemini "
+                    "or openai above and set its key below. The saved provider is kept "
+                    "as it is until you pick another.".format(label))
         else:
             self.provider_note.set_text(
                 "AllInOneIME Cloud and Apple Intelligence aren't offered on Linux.")
@@ -1036,7 +1157,7 @@ class SettingsWindow(Gtk.Window):
 
         clip = Gtk.Grid(column_spacing=10, row_spacing=8)
         clip.attach(Gtk.Label(label="Clipboard history (⌃V)", xalign=0), 0, 0, 1, 1)
-        self.clip_switch = Gtk.Switch()
+        self.clip_switch = make_switch()
         clip.attach(self.clip_switch, 1, 0, 1, 1)
         clip.attach(Gtk.Label(label="Keep at most", xalign=0), 0, 1, 1, 1)
         self.clip_limit = Gtk.SpinButton()
@@ -1053,6 +1174,13 @@ class SettingsWindow(Gtk.Window):
         self.characters_combo = Gtk.ComboBoxText()
         cgrid.attach(self.characters_combo, 1, 1, 1, 1)
         chinese.pack_start(cgrid, False, False, 0)
+        scheme_note = Gtk.Label(
+            label="Wubi 86 and Zhuyin (bopomofo) aren't included in the Linux package "
+                  "yet, so they can't be picked here; picking one would silently fall "
+                  "back to full pinyin.", xalign=0)
+        scheme_note.set_line_wrap(True)
+        scheme_note.get_style_context().add_class("dim-label")
+        chinese.pack_start(scheme_note, False, False, 0)
         chinese.pack_start(Gtk.Label(label="Fuzzy pinyin", xalign=0), False, False, 0)
         self.fuzzy_checks = {}
         self.output_checks = {}
@@ -1087,7 +1215,7 @@ class SettingsWindow(Gtk.Window):
         self.action_key_combo = Gtk.ComboBoxText()
         pgrid.attach(self.action_key_combo, 1, 1, 1, 1)
         pgrid.attach(Gtk.Label(label="Use the selected text", xalign=0), 0, 2, 1, 1)
-        self.use_selection_switch = Gtk.Switch()
+        self.use_selection_switch = make_switch()
         pgrid.attach(self.use_selection_switch, 1, 2, 1, 1)
         panel.pack_start(pgrid, False, False, 0)
 
@@ -1160,7 +1288,8 @@ class SettingsWindow(Gtk.Window):
         # lists), in the interface language in force.
         self._filling_general = True
         try:
-            self.fill_choice_combo(self.scheme_combo, data["pinyinSchemes"], data["pinyinScheme"])
+            self.fill_choice_combo(self.scheme_combo, data["pinyinSchemes"],
+                                   data["pinyinScheme"], unavailable=UNAVAILABLE_SCHEMES)
             self.fill_choice_combo(self.characters_combo, data["chineseCharactersChoices"],
                                    data["chineseCharacters"])
             self.fill_choice_combo(self.candidate_layout_combo, data["candidateLayouts"],
@@ -1205,18 +1334,25 @@ class SettingsWindow(Gtk.Window):
         self.output_box.show_all()
         self.fill_output_first(enabled[0] if enabled else None)
 
-    def fill_choice_combo(self, combo, choices, current, extra=None):
+    def fill_choice_combo(self, combo, choices, current, extra=None, unavailable=()):
         """A combo of dump choices ({id, nameZh, nameEn}), the current one picked; a
         current value the choices don't offer (a recorded action key) is shown as
-        itself (`extra`), so saving without touching it keeps it."""
+        itself (`extra`), so saving without touching it keeps it. Choices in
+        `unavailable` (schemes whose data isn't in the package) are marked as such in
+        their row, so they don't read as usable."""
         combo.remove_all()
         for entry in choices:
             name = entry.get("nameZh" if self.language() == "zh" else "nameEn") or entry["id"]
+            if entry["id"] in unavailable:
+                name += " — unavailable on this platform （此平台不可用）"
             combo.append(entry["id"], name)
         if extra is not None and all(e["id"] != extra[0] for e in choices):
             combo.append(extra[0], extra[1])
         elif current and all(e["id"] != current for e in choices):
-            combo.append(current, current)
+            label = current
+            if current in unavailable:
+                label += " — unavailable on this platform （此平台不可用）"
+            combo.append(current, label)
         combo.set_active_id(current)
 
     def fill_output_first(self, preferred):
@@ -1242,6 +1378,20 @@ class SettingsWindow(Gtk.Window):
         if getattr(self, "_filling_general", False):
             return
         scheme = self.scheme_combo.get_active_id()
+        if scheme in UNAVAILABLE_SCHEMES and scheme != self.data.get("pinyinScheme"):
+            # Its data isn't in the package; picking it would silently fall back to
+            # full pinyin. Say so and put the saved scheme back. (A config that
+            # already names it keeps showing it, marked unavailable; the save leaves
+            # it untouched until an available scheme is picked.)
+            self.say("{} isn't included in the Linux package yet （此平台不可用）; "
+                     "the saved typing scheme is kept.".format(
+                         SCHEME_NAMES.get(scheme, scheme)), failed=True)
+            self._filling_general = True
+            try:
+                self.scheme_combo.set_active_id(self.data.get("pinyinScheme"))
+            finally:
+                self._filling_general = False
+            return
         if self.characters_combo.get_active_id() == "system":
             if scheme == "bopomofo":
                 self.characters_combo.set_active_id("taiwan")
@@ -1321,13 +1471,27 @@ class SettingsWindow(Gtk.Window):
             self.say("Choose the typing, characters, candidate layout and action key first.",
                      failed=True)
             return
+        scheme = self.scheme_combo.get_active_id()
+        if scheme in UNAVAILABLE_SCHEMES and scheme != self.data.get("pinyinScheme"):
+            # Second line behind `on_scheme_changed`'s revert: never write a scheme
+            # whose data isn't in the package (it would silently fall back).
+            self.say("{} isn't included in the Linux package yet （此平台不可用）; "
+                     "choose another typing scheme.".format(
+                         SCHEME_NAMES.get(scheme, scheme)), failed=True)
+            return
         steps = [
             ["trigger", self.trigger_combo.get_active_id()],
             ["languages", ",".join(chosen)],
             ["default-input", self.default_combo.get_active_id()],
             ["clipboard-history", "on" if self.clip_switch.get_active() else "off"],
             ["clipboard-history-limit", str(int(self.clip_limit.get_value()))],
-            ["scheme", self.scheme_combo.get_active_id()],
+        ]
+        # A saved scheme this platform can't use yet, still picked, is kept exactly
+        # as it is: no step writes it (or a fallback) over the config. Picking an
+        # available scheme is the change.
+        if scheme not in UNAVAILABLE_SCHEMES:
+            steps.append(["scheme", scheme])
+        steps += [
             ["chinese-characters", self.characters_combo.get_active_id()],
             ["fuzzy-pinyin", ",".join(pair for pair, check in self.fuzzy_checks.items()
                                       if check.get_active())],
@@ -1613,10 +1777,10 @@ class SettingsWindow(Gtk.Window):
         self.agent_command.set_placeholder_text("e.g. muse --")
         grid.attach(self.agent_command, 1, 1, 1, 1)
         grid.attach(Gtk.Label(label="Claude Code in the background", xalign=0), 0, 2, 1, 1)
-        self.claude_bg_switch = Gtk.Switch()
+        self.claude_bg_switch = make_switch()
         grid.attach(self.claude_bg_switch, 1, 2, 1, 1)
         grid.attach(Gtk.Label(label="Takes the page along (Chrome)", xalign=0), 0, 3, 1, 1)
-        self.agent_page_switch = Gtk.Switch()
+        self.agent_page_switch = make_switch()
         grid.attach(self.agent_page_switch, 1, 3, 1, 1)
         agent.pack_start(grid, False, False, 0)
         save_agent = Gtk.Button(label="Save agent settings")
@@ -1627,6 +1791,7 @@ class SettingsWindow(Gtk.Window):
         ngrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         ngrid.attach(Gtk.Label(label="Save to", xalign=0), 0, 0, 1, 1)
         self.notes_combo = Gtk.ComboBoxText()
+        self.notes_combo.append("notes", "Notes folder (local Markdown)")
         self.notes_combo.append("folder", "Folder (Obsidian or any)")
         self.notes_combo.append("notion", "Notion")
         ngrid.attach(self.notes_combo, 1, 0, 1, 1)
@@ -1690,6 +1855,26 @@ class SettingsWindow(Gtk.Window):
         extensions.pack_start(folder_add, False, False, 0)
         return scroll
 
+    def fill_notes_destination(self, destination):
+        """The `@note` destination combo. The default (`notes`, Apple Notes on the Mac)
+        is the local Markdown Notes folder here — the engine's system destination saves
+        there — so it shows as itself, not as unavailable; the dump carries no mark
+        telling a default apart from a Mac-synced explicit choice, and either way this
+        platform saves it locally. It is offered only while it is the saved choice
+        (there is no verified CLI step to switch back to it from here; Folder covers
+        choosing a folder). Anything else this platform can't use shows as itself,
+        marked unavailable — never as a choice a Save would silently write over it."""
+        self.notes_combo.remove_all()
+        if destination == "notes":
+            self.notes_combo.append("notes", "Notes folder (local Markdown)")
+        self.notes_combo.append("folder", "Folder (Obsidian or any)")
+        self.notes_combo.append("notion", "Notion")
+        if destination not in ("notes", "folder", "notion"):
+            self.notes_combo.append(
+                destination,
+                "{} — unavailable on this platform （此平台不可用）".format(destination))
+        self.notes_combo.set_active_id(destination)
+
     def fill_commands(self):
         data = self.data
         trigger = data["trigger"]
@@ -1742,18 +1927,7 @@ class SettingsWindow(Gtk.Window):
                                      for ext in data["extensions"]})
 
         notes = data["notes"]
-        # Apple Notes is the Mac's own destination and isn't offered here; a config that
-        # names it (or anything this platform can't use) shows as itself, marked
-        # unavailable — never as the folder choice a Save would silently write over it.
-        destination = notes["destination"]
-        self.notes_combo.remove_all()
-        self.notes_combo.append("folder", "Folder (Obsidian or any)")
-        self.notes_combo.append("notion", "Notion")
-        if destination not in ("folder", "notion"):
-            label = "Apple Notes" if destination == "notes" else destination
-            self.notes_combo.append(
-                destination, "{} — unavailable on this platform （此平台不可用）".format(label))
-        self.notes_combo.set_active_id(destination)
+        self.fill_notes_destination(notes["destination"])
         self.notes_folder.set_text(notes["folder"])
         target = notes["notionLabel"]
         self.notion_status.set_text(
@@ -1785,7 +1959,7 @@ class SettingsWindow(Gtk.Window):
                                                             bundle.get("version") or ""), xalign=0)
             label.set_hexpand(True)
             row.pack_start(label, True, True, 0)
-            switch = Gtk.Switch()
+            switch = make_switch()
             switch.set_active(bool(bundle.get("enabled")))
             switch.connect("notify::active", self.on_extension_toggled, bundle["name"])
             row.pack_start(switch, False, False, 0)
@@ -1796,7 +1970,7 @@ class SettingsWindow(Gtk.Window):
                                                        extension.get("title") or ""), xalign=0)
             label.set_hexpand(True)
             row.pack_start(label, True, True, 0)
-            switch = Gtk.Switch()
+            switch = make_switch()
             switch.set_active(bool(extension.get("enabled")))
             switch.connect("notify::active", self.on_extension_toggled, extension["id"])
             row.pack_start(switch, False, False, 0)
@@ -1889,6 +2063,13 @@ class SettingsWindow(Gtk.Window):
         destination = self.notes_combo.get_active_id()
         if not destination:
             self.say("Choose where notes save first.", failed=True)
+            return
+        if destination == "notes":
+            # The default destination, already in force: notes save to the local
+            # Markdown Notes folder here. Saving writes nothing — picking a folder
+            # or Notion is the change.
+            self.say("Notes save to the local Notes folder (Markdown) on this "
+                     "platform; nothing was changed.")
             return
         if destination not in ("folder", "notion"):
             # The unavailable destination the config already names: kept exactly as it
@@ -2062,7 +2243,7 @@ class SettingsWindow(Gtk.Window):
         voice = self.frame_box(page, "Voice input")
         vgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         vgrid.attach(Gtk.Label(label="Voice input", xalign=0), 0, 0, 1, 1)
-        self.voice_switch = Gtk.Switch()
+        self.voice_switch = make_switch()
         vgrid.attach(self.voice_switch, 1, 0, 1, 1)
         vgrid.attach(Gtk.Label(label="Hands-free stops after", xalign=0), 0, 1, 1, 1)
         self.voice_limit = Gtk.ComboBoxText()
@@ -2081,14 +2262,14 @@ class SettingsWindow(Gtk.Window):
         styles.pack_start(self.style_box, False, False, 0)
         igrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         igrid.attach(Gtk.Label(label="@improve also translates", xalign=0), 0, 0, 1, 1)
-        self.improve_switch = Gtk.Switch()
+        self.improve_switch = make_switch()
         igrid.attach(self.improve_switch, 1, 0, 1, 1)
         styles.pack_start(igrid, False, False, 0)
 
         privacy = self.frame_box(page, "Privacy")
         pgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         pgrid.attach(Gtk.Label(label="Hide sensitive information from the AI", xalign=0), 0, 0, 1, 1)
-        self.redaction_switch = Gtk.Switch()
+        self.redaction_switch = make_switch()
         pgrid.attach(self.redaction_switch, 1, 0, 1, 1)
         self.detector_checks = {}
         for row, (key, label) in enumerate([
@@ -2104,23 +2285,23 @@ class SettingsWindow(Gtk.Window):
         self.redaction_words.set_hexpand(True)
         pgrid.attach(self.redaction_words, 1, 6, 1, 1)
         pgrid.attach(Gtk.Label(label="Learn English words typed", xalign=0), 0, 7, 1, 1)
-        self.learn_switch = Gtk.Switch()
+        self.learn_switch = make_switch()
         pgrid.attach(self.learn_switch, 1, 7, 1, 1)
         pgrid.attach(Gtk.Label(label="@agent takes the page along", xalign=0), 0, 8, 1, 1)
         self.more_page_context = Gtk.Label(label="Set on the Commands page", xalign=0)
         pgrid.attach(self.more_page_context, 1, 8, 1, 1)
         pgrid.attach(Gtk.Label(label="Update check sends the install ID", xalign=0), 0, 9, 1, 1)
-        self.install_id_switch = Gtk.Switch()
+        self.install_id_switch = make_switch()
         pgrid.attach(self.install_id_switch, 1, 9, 1, 1)
         pgrid.attach(Gtk.Label(label="Remember @question history", xalign=0), 0, 10, 1, 1)
-        self.remember_switch = Gtk.Switch()
+        self.remember_switch = make_switch()
         pgrid.attach(self.remember_switch, 1, 10, 1, 1)
         privacy.pack_start(pgrid, False, False, 0)
 
         suggestions = self.frame_box(page, "Suggestions")
         sgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         sgrid.attach(Gtk.Label(label="Suggestions", xalign=0), 0, 0, 1, 1)
-        self.suggestions_switch = Gtk.Switch()
+        self.suggestions_switch = make_switch()
         sgrid.attach(self.suggestions_switch, 1, 0, 1, 1)
         sgrid.attach(Gtk.Label(label="A row inserts", xalign=0), 0, 1, 1, 1)
         self.suggestions_insert = Gtk.ComboBoxText()
@@ -2130,7 +2311,7 @@ class SettingsWindow(Gtk.Window):
         typeout = self.frame_box(page, "Type-out")
         tgrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         tgrid.attach(Gtk.Label(label="Type results out character by character", xalign=0), 0, 0, 1, 1)
-        self.typeout_switch = Gtk.Switch()
+        self.typeout_switch = make_switch()
         tgrid.attach(self.typeout_switch, 1, 0, 1, 1)
         tgrid.attach(Gtk.Label(label="Characters a second", xalign=0), 0, 1, 1, 1)
         self.typeout_rate = Gtk.SpinButton()
@@ -2142,10 +2323,10 @@ class SettingsWindow(Gtk.Window):
         self.typeout_rate.set_digits(2)
         tgrid.attach(self.typeout_rate, 1, 1, 1, 1)
         tgrid.attach(Gtk.Label(label="Speed up and slow down (like a person)", xalign=0), 0, 2, 1, 1)
-        self.typeout_varies = Gtk.Switch()
+        self.typeout_varies = make_switch()
         tgrid.attach(self.typeout_varies, 1, 2, 1, 1)
         tgrid.attach(Gtk.Label(label="Make occasional typos and fix them", xalign=0), 0, 3, 1, 1)
-        self.typeout_mistakes = Gtk.Switch()
+        self.typeout_mistakes = make_switch()
         tgrid.attach(self.typeout_mistakes, 1, 3, 1, 1)
         typeout.pack_start(tgrid, False, False, 0)
         tnote = Gtk.Label(label="Results are typed out character by character, as on the Mac; "
@@ -2156,10 +2337,10 @@ class SettingsWindow(Gtk.Window):
         updates = self.frame_box(page, "Updates")
         ugrid = Gtk.Grid(column_spacing=10, row_spacing=8)
         ugrid.attach(Gtk.Label(label="Check for updates", xalign=0), 0, 0, 1, 1)
-        self.updates_switch = Gtk.Switch()
+        self.updates_switch = make_switch()
         ugrid.attach(self.updates_switch, 1, 0, 1, 1)
         ugrid.attach(Gtk.Label(label="Notify about a new version", xalign=0), 0, 1, 1, 1)
-        self.notify_switch = Gtk.Switch()
+        self.notify_switch = make_switch()
         ugrid.attach(self.notify_switch, 1, 1, 1, 1)
         updates.pack_start(ugrid, False, False, 0)
         unote = Gtk.Label(label="The engine checks the signed update manifest once a day; a new "
@@ -2177,7 +2358,7 @@ class SettingsWindow(Gtk.Window):
         self.profile_app.set_placeholder_text("its WM_CLASS, e.g. firefox or org.gnome.Nautilus")
         add_row.attach(self.profile_app, 1, 0, 1, 1)
         add_row.attach(Gtk.Label(label="No AI in this app", xalign=0), 0, 1, 1, 1)
-        self.profile_noai = Gtk.Switch()
+        self.profile_noai = make_switch()
         add_row.attach(self.profile_noai, 1, 1, 1, 1)
         add_row.attach(Gtk.Label(label="A suggestion row inserts", xalign=0), 0, 2, 1, 1)
         self.profile_insert = Gtk.ComboBoxText()
@@ -2512,7 +2693,7 @@ class CommandEditor(Gtk.Dialog):
 
         self.extra = Gtk.Grid(column_spacing=10, row_spacing=8)
         self.extra.attach(Gtk.Label(label="Send the text to standard input", xalign=0), 0, 0, 1, 1)
-        self.stdin_switch = Gtk.Switch()
+        self.stdin_switch = make_switch()
         self.extra.attach(self.stdin_switch, 1, 0, 1, 1)
         self.extra.attach(Gtk.Label(label="Stop after (seconds)", xalign=0), 0, 1, 1, 1)
         self.timeout_spin = Gtk.SpinButton()
@@ -2529,7 +2710,7 @@ class CommandEditor(Gtk.Dialog):
         self.prefix_entry = Gtk.Entry()
         self.extra.attach(self.prefix_entry, 1, 3, 1, 1)
         self.extra.attach(Gtk.Label(label="Also run with what follows", xalign=0), 0, 4, 1, 1)
-        self.query_switch = Gtk.Switch()
+        self.query_switch = make_switch()
         self.extra.attach(self.query_switch, 1, 4, 1, 1)
         self.extra.attach(Gtk.Label(label="…from this many characters", xalign=0), 0, 5, 1, 1)
         self.query_min_spin = Gtk.SpinButton()

@@ -1,0 +1,177 @@
+import AllInOneIMECore
+import Foundation
+
+/// The engine-side answers to what a fresh install showed (the install-test
+/// round): a shared/fresh config names things this platform hasn't got —
+/// the hosted service (its sign-in is the Mac's), Apple's model, Apple
+/// Notes — and several failures reached the user as silence because the
+/// one line IBus gives this shell (the auxiliary text) never carried the
+/// panel's status. The pieces here are the pure halves, so the bridge and
+/// the config cache stay thin and the tests can drive them headless.
+
+/// A config as Linux can act on it. The file itself is never rewritten:
+/// a config shared with a Mac keeps naming what the Mac has, and this
+/// mapping is applied where the engine reads it (`LinuxConfigCache`,
+/// and through it the converter), the same policy the config tool's
+/// dump already follows for hosted/apple.
+public enum LinuxConfigAdapt {
+    /// `config` with the providers this platform can't use mapped to one
+    /// it can, and `@note`'s default destination made the local notes
+    /// folder it already saved to. Hosted/apple become the Claude API:
+    /// with no key saved the request then fails as "no API key … add one
+    /// in the settings" — a reason the user can act on — instead of a
+    /// sign-in this platform has no way to offer. Notes becomes the
+    /// shell's own Markdown folder explicitly, so what the settings and
+    /// the command list name is where the note actually goes.
+    public static func adapt(_ config: Config,
+                             notesFolder: URL = LinuxPaths.notesDir) -> Config {
+        var config = config
+        if config.provider == .hosted || config.provider == .apple {
+            config.provider = .anthropic
+        }
+        if config.notes.destination == .notes {
+            config.notes = NoteSettings(destination: .folder,
+                                        folder: notesFolder.path)
+        }
+        return config
+    }
+}
+
+/// The auxiliary line for a panel: the status first — an error, what is
+/// loading, a hint — because that is the line that says why, and the key
+/// hints after it where they are on. Before this the bridge showed only
+/// the footer, so a failed AI request was the original text and
+/// "Space retry" with no reason anywhere. The status shows whether or
+/// not key hints are on: turning hints off must not silence failures.
+public enum LinuxPanelLine {
+    public static func compose(_ model: PanelModel, keyHints: Bool) -> String? {
+        var parts: [String] = []
+        if let status = statusText(model.status) { parts.append(status) }
+        if keyHints, !model.footer.isEmpty {
+            let footer = linuxWording(model.footer)
+            parts.append(model.detail.map { "\(footer) · \($0)" } ?? footer)
+        } else if let detail = model.detail, model.status == .none {
+            // The detail alone (a page count, a notice) where no footer
+            // is shown: it was part of the hints line before, and losing
+            // it with hints off would hide notices the panel carries.
+            parts.append(detail)
+        }
+        let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
+        return line.isEmpty ? nil : line
+    }
+
+    /// The status as words, an error marked as the Mac marks it.
+    static func statusText(_ status: PanelModel.Status) -> String? {
+        switch status {
+        case .none: return nil
+        case let .loading(text), let .hint(text): return text
+        case let .list(text, items):
+            return ([text] + items).filter { !$0.isEmpty }.joined(separator: " · ")
+        case let .error(text):
+            // A multi-line server message on one auxiliary line: its
+            // lines joined, never dropped past the first.
+            let joined = text.split(whereSeparator: \.isNewline)
+                .joined(separator: " ")
+            return "⚠︎ " + linuxWording(joined)
+        }
+    }
+
+    /// Core text that names the Mac, said for this platform instead. The
+    /// clipboard history's first-showing line is the known one (it lives
+    /// in the core's session, which this shell doesn't change): where
+    /// the history is kept and where its switch is, in Linux's words —
+    /// the switch is under Settings → General here.
+    public static func linuxWording(_ text: String) -> String {
+        text
+            .replacingOccurrences(
+                of: "Kept on this Mac only; turn it off in Settings → Common → Clipboard history",
+                with: tr("只存在这台设备上；在设置 →「通用」→「剪贴板历史」里可以关掉",
+                         "Kept on this device only; turn it off in Settings → General → Clipboard history"))
+            .replacingOccurrences(
+                of: "只存在这台 Mac 上；在设置 →「常用」→「剪贴板历史」里可以关掉",
+                with: tr("只存在这台设备上；在设置 →「通用」→「剪贴板历史」里可以关掉",
+                         "Kept on this device only; turn it off in Settings → General → Clipboard history"))
+    }
+}
+
+/// Whether a scheme's data is in the package at all. Wubi 86 and Zhuyin
+/// can be picked in the settings while their data isn't installed; the
+/// session then types full pinyin (its select fails and is only logged),
+/// which read as the setting being ignored. The bridge asks this and
+/// says so where the user types.
+public enum LinuxSchemeData {
+    /// The schemes whose data the package may not carry, and the files
+    /// each needs (`PinyinScheme.wubiData`/`zhuyinData`).
+    public static func missingFiles(for scheme: PinyinScheme,
+                                    sharedDir: URL = LinuxPaths.rimeSharedDir,
+                                    userDir: URL = LinuxPaths.rimeUserDir) -> [String] {
+        let needed: [String]
+        switch scheme {
+        case .wubi: needed = PinyinScheme.wubiData
+        case .zhuyin: needed = PinyinScheme.zhuyinData
+        default: return []
+        }
+        // The pack's data is linked into the user folder where librime
+        // reads it (`LinuxPackRimeData`), and Quick's ships in the shared
+        // folder: either place counts.
+        return needed.filter { name in
+            !FileManager.default.fileExists(
+                atPath: sharedDir.appendingPathComponent(name).path)
+                && !FileManager.default.fileExists(
+                    atPath: userDir.appendingPathComponent(name).path)
+        }
+    }
+
+    /// What the user is told where the picked scheme's data is missing:
+    /// it isn't available, and full pinyin is what types meanwhile.
+    public static func unavailableNotice(for scheme: PinyinScheme) -> String {
+        let name = scheme.name(in: UIText.language)
+        return tr("\(name)的数据没有安装，暂时用全拼（在设置里换一种输入方式）",
+                  "\(name) data isn't installed, so full pinyin is used for now (pick another typing method in Settings)")
+    }
+}
+
+/// The notices this shell owes the user where the core stays silent:
+/// each names what is wrong and what to do, in the interface language.
+public enum LinuxEngineNotices {
+    /// Voice is on but the voice package (whisper.cpp and its model)
+    /// isn't installed: the packaging README promises the voice key
+    /// reports dictation unavailable, where before it did nothing at
+    /// all (the session never arms the key without a recognizer).
+    public static var dictationUnavailable: String {
+        tr("语音输入不可用：没有安装语音包（allinoneime-voice）",
+           "Dictation unavailable: the voice package (allinoneime-voice) isn't installed")
+    }
+
+    /// The dictionaries are still deploying and a pinyin letter was
+    /// swallowed rather than put in as English (the core's own words).
+    public static var loadingDictionaries: String {
+        tr("词库准备中，稍候可用", "Loading the dictionaries, one moment")
+    }
+
+    /// The config file couldn't be read: where it is, so it can be
+    /// fixed, and that the settings in use aren't the user's meanwhile.
+    public static func configUnreadable(path: String) -> String {
+        tr("配置文件读不了（\(path)），暂时用默认设置：修好或删掉它后恢复",
+           "The config file couldn't be read (\(path)); default settings are in use until it's fixed or removed")
+    }
+}
+
+/// What of the settings the Rime data is made from, as one comparable
+/// value: the bridge watches it across keys so a change made in the
+/// settings (the characters, the scheme, fuzzy pinyin, shape codes)
+/// reaches the field being typed in, not only the next field focused —
+/// `LinuxRimeFollow` itself only runs at a focus.
+public struct LinuxRimeSettingsKey: Equatable, Sendable {
+    public var characters: ChineseCharacters
+    public var scheme: PinyinScheme
+    public var fuzzyPinyin: [String]
+    public var shapeCode: ShapeCode?
+
+    public init(_ config: Config) {
+        characters = config.typedChinese
+        scheme = config.typedPinyin
+        fuzzyPinyin = config.fuzzyPinyin
+        shapeCode = config.typedShapeCode
+    }
+}

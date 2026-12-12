@@ -87,6 +87,24 @@ public final class SessionBridge: @unchecked Sendable {
     /// The settings as the session reads them, kept for what the shell itself goes by: a type-out's pace
     /// is the config's, read when a result is to be typed out.
     private let loadSettings: () -> Config
+    /// Level one and voice as the services answer them, kept for what only
+    /// the shell can say: dictionaries still deploying (a pinyin letter is
+    /// swallowed with the loading notice, not put in as English), and the
+    /// voice key held with no voice package (dictation unavailable, said —
+    /// the session never arms the key then, so nothing else would).
+    private let levelOneProvider: () -> LevelOne
+    private let voiceSupportedProvider: () -> Bool
+    /// The config file's problem as the cache found it; a test hands its own.
+    var configProblemProvider: () -> String? = { LinuxConfigCache.shared.problemNotice }
+    /// A scheme's missing data files; a test hands its own folders' answer.
+    var schemeMissingFiles: (PinyinScheme) -> [String] = { LinuxSchemeData.missingFiles(for: $0) }
+    /// The Rime settings as last seen in this field, and the notices already
+    /// shown in it: a change across keys is followed at once (the characters
+    /// and scheme reach the field being typed in), and a standing problem
+    /// is said once a focus, not on every key.
+    private var lastRimeSettings: LinuxRimeSettingsKey?
+    private var shownConfigProblem: String?
+    private var shownSchemeNotice: PinyinScheme?
     /// The clipboard history's services, kept for what only the shell can do with them: a kept image's
     /// data, when the session asks the platform to paste it (`PlatformAction.pasteImage`).
     private let clipboardHistory: ClipboardHistoryServices
@@ -136,6 +154,8 @@ public final class SessionBridge: @unchecked Sendable {
     public init(client: any IBusClient, services: SessionServices) {
         self.client = client
         loadSettings = services.loadSettings
+        levelOneProvider = services.levelOne
+        voiceSupportedProvider = services.voiceSupported
         clipboardHistory = services.clipboardHistory
         // A field made is the shell awake: the daily update check is asked for (its own queue
         // decides whether one is due; asking costs this thread a lock and a dispatch at most).
@@ -302,6 +322,13 @@ public final class SessionBridge: @unchecked Sendable {
         LinuxRimeFollow.followAsync()
         apply(session.handle(.focus(FieldInfo(app: app, secure: passwordField == true))).outputs)
         apply(session.tellBuiltinRenames())
+        // What this field starts with, and what it must be told once: a
+        // config that couldn't be read, a picked scheme whose data isn't
+        // installed — neither silent, as both were.
+        lastRimeSettings = LinuxRimeSettingsKey(loadSettings())
+        shownConfigProblem = nil
+        shownSchemeNotice = nil
+        showStandingNotices()
     }
 
     /// The field lost the focus: what the session leaves running is ended — a dictation is cancelled
@@ -386,6 +413,13 @@ public final class SessionBridge: @unchecked Sendable {
                 session.fieldWants(forModifiers: change, given: $0)
             }
             apply(session.handle(.modifiers(change, context)).outputs)
+            // The voice key with voice on but no voice package: the session
+            // never arms it then, so holding it said nothing at all. The
+            // packaging promise is that it reports dictation unavailable.
+            if keyval == 0xFFE4, !IBusKeyMapping.isRelease(state),
+               loadSettings().voiceInput, !voiceSupportedProvider() {
+                showNotice(LinuxEngineNotices.dictationUnavailable)
+            }
             return false
         }
         // A dead key or AltGr is the application's: the dead key starts the client's compose
@@ -396,6 +430,14 @@ public final class SessionBridge: @unchecked Sendable {
         // A key of the user's settles a type-out first: its rest goes in at once, as the Mac's typist
         // stops inserting the rest, and the key is then the session's as it would have been.
         interruptTypeOut()
+        // A settings change reaches this field on its next key, not the
+        // next field focused; and while the dictionaries deploy, a pinyin
+        // letter is held with the loading notice, never put in as English.
+        followRimeSettingsIfChanged()
+        if dictionariesLoading(characters: characters, modifiers: modifiers) {
+            showNotice(LinuxEngineNotices.loadingDictionaries)
+            return true
+        }
         // ⌃⌦ deletes the highlighted candidate, as it does on the Mac. There the key reaches the
         // composer, whose level one takes it; here it never would: Linux's primary modifier is
         // Control, and the composer's dispatch hands a key carrying the primary modifier to the
@@ -416,7 +458,73 @@ public final class SessionBridge: @unchecked Sendable {
         }
         let response = session.handle(.key(event, context))
         apply(response.outputs)
+        showStandingNotices()
         return response.handled
+    }
+
+    /// The settings the Rime data is made from changed since this field
+    /// last saw them (the characters, the scheme, fuzzy pinyin, shape
+    /// codes — changed in the settings window while this field kept the
+    /// focus): followed now, as a focus follows them, and the session
+    /// told, so its scheme and characters are the new ones from this key
+    /// on. Not mid-composition: the redeploy drops sessions, and a
+    /// composition in flight is the user's; the next key with nothing
+    /// composed follows instead (the last-seen value stands meanwhile).
+    private func followRimeSettingsIfChanged() {
+        guard !session.composer.isComposing else { return }
+        let now = LinuxRimeSettingsKey(loadSettings())
+        guard let last = lastRimeSettings else {
+            lastRimeSettings = now
+            return
+        }
+        guard now != last else { return }
+        lastRimeSettings = now
+        shownSchemeNotice = nil
+        LinuxRimeFollow.followAsync()
+        apply(session.handle(.configChanged).outputs)
+    }
+
+    /// Whether this key is a pinyin letter typed while level one is still
+    /// deploying: Chinese being typed, no command draft it belongs to,
+    /// and a plain letter. Such a key is swallowed with the loading
+    /// notice (`key`): the core's own answer then is the notice with the
+    /// key passed through, so the letters landed in the field as English
+    /// — full pinyin's first typing on a cold start, where the notice
+    /// alone was easily missed. English typing and command drafts are
+    /// untouched: they don't wait for the dictionaries.
+    private func dictionariesLoading(characters: String, modifiers: Modifiers) -> Bool {
+        // Chinese as the field's typing (the config's default, or its only
+        // input): the composer's own language can't say it while no
+        // engine stands — the default input is only applied with one.
+        let config = loadSettings()
+        guard case .starting = levelOneProvider(),
+              config.inputLanguages.contains(.chinese),
+              config.defaultInput == .chinese || config.inputLanguages == [.chinese],
+              !session.composer.isLevelTwo, session.composer.draft.isEmpty,
+              modifiers.subtracting([.shift, .capsLock]).subtracting(.sides).isEmpty,
+              characters.count == 1,
+              let letter = characters.first, letter.isASCII, letter.isLetter
+        else { return false }
+        return true
+    }
+
+    /// The standing problems this field is told once: the config file
+    /// couldn't be read (its path, and that defaults are in use), else a
+    /// picked scheme whose data isn't installed (full pinyin types
+    /// meanwhile). After the panel's own line, so it is the line seen;
+    /// once a focus, so typing isn't nagged on every key.
+    private func showStandingNotices() {
+        if let problem = configProblemProvider() {
+            guard shownConfigProblem != problem else { return }
+            shownConfigProblem = problem
+            showNotice(problem)
+            return
+        }
+        shownConfigProblem = nil
+        let scheme = loadSettings().typedPinyin
+        guard shownSchemeNotice != scheme, !schemeMissingFiles(scheme).isEmpty else { return }
+        shownSchemeNotice = scheme
+        showNotice(LinuxSchemeData.unavailableNotice(for: scheme))
     }
 
     /// A row of the candidate table was clicked, by its index in the rows last shown.
@@ -622,7 +730,7 @@ public final class SessionBridge: @unchecked Sendable {
     /// A notice on the auxiliary line: it displaces the ghost or the hints there (their flags
     /// say so at once), and the next panel or ghost rendering takes the line back.
     private func showNotice(_ text: String) {
-        client.updateAuxiliary(text, visible: true)
+        client.updateAuxiliary(LinuxPanelLine.linuxWording(text), visible: true)
         auxiliaryOwner = .notice
     }
 
@@ -667,15 +775,17 @@ public final class SessionBridge: @unchecked Sendable {
         return prompt.unicodeScalars.count + text.prefix(caret).unicodeScalars.count
     }
 
-    /// The panel's bottom line (`Config.keyHints`, the Mac's footer of keycaps): IBus has no footer to
-    /// draw, so the line goes on the auxiliary text — the one line under the field this shell has —
-    /// while the panel shows, and comes down with it. The ghost on that line displaces it (it is
-    /// kept in `hintsLine` and comes back when the ghost leaves); a notice it displaces in turn.
-    /// With the setting off, nothing is shown.
+    /// The panel's bottom line: IBus has no footer to draw, so the line
+    /// goes on the auxiliary text — the one line under the field this
+    /// shell has — while the panel shows, and comes down with it. The
+    /// line is the panel's status and then its footer (`LinuxPanelLine`:
+    /// the status — an AI failure's reason above all — shows whether or
+    /// not `Config.keyHints` is on; only the footer is the hints'). The
+    /// ghost on that line displaces it (it is kept in `hintsLine` and
+    /// comes back when the ghost leaves); a notice it displaces in turn.
     private func updateKeyHints(_ model: PanelModel?) {
-        hintsLine = model.flatMap { model -> String? in
-            guard loadSettings().keyHints, !model.footer.isEmpty else { return nil }
-            return model.detail.map { "\(model.footer) · \($0)" } ?? model.footer
+        hintsLine = model.flatMap {
+            LinuxPanelLine.compose($0, keyHints: loadSettings().keyHints)
         }
         if let hintsLine {
             if auxiliaryOwner != .ghost {

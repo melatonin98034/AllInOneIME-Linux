@@ -85,6 +85,17 @@ public struct LinuxMarkdownNotesDestination: NoteDestination {
 public enum LinuxNoteDestinations {
     public static func make(_ settings: NoteSettings,
                             defaultFolder: URL = LinuxPaths.notesDir) -> any NoteDestination {
-        NoteDestinations.make(settings, system: LinuxMarkdownNotesDestination(folder: defaultFolder))
+        // The adapted config names the local folder explicitly
+        // (`LinuxConfigAdapt`: `.notes` becomes this folder), so the
+        // folder case must still be ours where it names it — made when
+        // missing, as the system destination is — or a first `@note`
+        // would fail on a folder nothing created. A folder the user
+        // chose elsewhere keeps the core's rule (never made).
+        if settings.destination == .folder, let folder = settings.folderURL,
+           folder.standardizedFileURL.path == defaultFolder.standardizedFileURL.path {
+            return LinuxMarkdownNotesDestination(folder: defaultFolder)
+        }
+        return NoteDestinations.make(settings,
+                                     system: LinuxMarkdownNotesDestination(folder: defaultFolder))
     }
 }

@@ -1,5 +1,9 @@
 #include "aioime_secret.h"
 
+/* For `secret_service_read_alias_dbus_path_sync` (secret-paths.h), which
+ * libsecret still marks unstable: whether a default collection exists is
+ * what decides if a background keep may store without prompting. */
+#define SECRET_API_SUBJECT_TO_CHANGE
 #include <libsecret/secret.h>
 #include <stdlib.h>
 #include <string.h>
@@ -273,10 +277,61 @@ static gboolean restore_snapshot(const char *service, const char *account, struc
     return verified;
 }
 
-int aioime_secret_write(const char *service, const char *account, const char *secret, const char *label,
-                        const char *comment, const char *ending, const char *saved, char **error_out) {
+/// Whether storing into the default collection would go through without
+/// the keyring asking the user anything: the collection exists (the
+/// "default" alias names one) and it isn't locked. Storing where no
+/// default collection exists is what makes gnome-keyring pop its
+/// create-a-keyring dialog, and storing into a locked one its unlock
+/// dialog — either stealing the focus from whatever the user is typing
+/// in. A caller that isn't a user action (the week stats' salt, kept a
+/// moment after a count) must not cause that; it checks here first and
+/// simply doesn't keep its item where this says no. libsecret has no
+/// no-prompt flag: the prompt is the server's, so not asking is the
+/// only way not to prompt. TRUE also where the check itself fails is
+/// never answered: an error is a no, with its words in `error_out`.
+static gboolean default_collection_ready(char **error_out) {
     GError *error = NULL;
-    GList *old = find_items(service, account, TRUE, &error);
+    SecretService *service = secret_service_get_sync(SECRET_SERVICE_LOAD_COLLECTIONS,
+                                                     NULL, &error);
+    if (!service) {
+        if (error_out)
+            *error_out = g_strdup(error ? error->message : "the Secret Service failed");
+        g_clear_error(&error);
+        return FALSE;
+    }
+    gchar *path = secret_service_read_alias_dbus_path_sync(service, SECRET_COLLECTION_DEFAULT,
+                                                           NULL, &error);
+    gboolean ready = FALSE;
+    if (!error && path && strcmp(path, "/") != 0) {
+        ready = TRUE;
+        GList *collections = secret_service_get_collections(service);
+        for (GList *walk = collections; walk; walk = walk->next) {
+            SecretCollection *collection = SECRET_COLLECTION(walk->data);
+            const gchar *collection_path =
+                g_dbus_proxy_get_object_path(G_DBUS_PROXY(collection));
+            if (collection_path && !strcmp(collection_path, path)
+                && secret_collection_get_locked(collection))
+                ready = FALSE;
+        }
+        g_list_free(collections);
+    }
+    if (!ready && error_out) {
+        *error_out = error
+            ? g_strdup(error->message)
+            : g_strdup("no unlocked default keyring collection; not prompting to create or unlock one");
+    }
+    g_clear_error(&error);
+    g_free(path);
+    g_object_unref(service);
+    return ready;
+}
+
+static int write_impl(const char *service, const char *account, const char *secret, const char *label,
+                      const char *comment, const char *ending, const char *saved,
+                      gboolean prompt_allowed, char **error_out) {
+    if (!prompt_allowed && !default_collection_ready(error_out)) return -1;
+    GError *error = NULL;
+    GList *old = find_items(service, account, prompt_allowed, &error);
     if (error) return fail(error, error_out);
     // The item's created stamp is its first save's, kept across the saves after (the core's KeyCache tells
     // a changed item from an unchanged one by its stamps). The newest old item is also snapshotted
@@ -286,6 +341,10 @@ int aioime_secret_write(const char *service, const char *account, const char *se
     gboolean have_snap = FALSE;
     gchar created[24] = "";
     if (old) {
+        if (!prompt_allowed && secret_item_get_locked(newest_item(old))) {
+            g_list_free_full(old, g_object_unref);
+            return fail_message("the keyring is locked; not prompting to unlock it", error_out);
+        }
         if (!snapshot_take(newest_item(old), &snap, &error)) {
             g_list_free_full(old, g_object_unref);
             return fail(error, error_out);
@@ -436,12 +495,39 @@ int aioime_secret_write(const char *service, const char *account, const char *se
     return 0;
 }
 
+/// A user's own save (Settings): the keyring may ask to create or unlock
+/// its collection — the user is there, doing this.
+int aioime_secret_write(const char *service, const char *account, const char *secret, const char *label,
+                        const char *comment, const char *ending, const char *saved, char **error_out) {
+    return write_impl(service, account, secret, label, comment, ending, saved, TRUE, error_out);
+}
+
+/// A background keep (the week stats' salt): never prompts. Where no
+/// unlocked default collection exists the item simply isn't kept, and
+/// the caller goes on without it — a clean user's first typing must not
+/// be interrupted by a create-a-keyring dialog stealing the focus.
+int aioime_secret_write_no_prompt(const char *service, const char *account, const char *secret,
+                                  const char *label, const char *comment, const char *ending,
+                                  const char *saved, char **error_out) {
+    return write_impl(service, account, secret, label, comment, ending, saved, FALSE, error_out);
+}
+
 int aioime_secret_read(const char *service, const char *account, char **secret_out, char **error_out) {
     GError *error = NULL;
-    GList *items = find_items(service, account, TRUE, &error);
+    /* Never unlocks: a read happens behind typing (an AI request, the
+     * week salt), and an unlock — or, on a clean user, a create — dialog
+     * there steals the focus and the typing with it. No item is missing;
+     * a locked item is an error saying so, and unlocking is left to a
+     * user action (saving a key in Settings, the keyring's own app). */
+    GList *items = find_items(service, account, FALSE, &error);
     if (error) return fail(error, error_out);
     if (!items) return 1;
     SecretItem *item = newest_item(items);
+    if (secret_item_get_locked(item)) {
+        g_list_free_full(items, g_object_unref);
+        return fail_message("the keyring is locked; unlock it in Settings or your keyring app",
+                            error_out);
+    }
     if (!secret_item_load_secret_sync(item, NULL, &error)) {
         g_list_free_full(items, g_object_unref);
         return fail(error, error_out);
