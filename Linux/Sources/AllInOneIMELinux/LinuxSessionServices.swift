@@ -281,8 +281,22 @@ public final class LinuxConfigCache: @unchecked Sendable {
     /// When the last recheck was claimed, on the monotonic clock (`load`'s `uptime`).
     private var checkedAt: TimeInterval?
     private var loggedStamp: LinuxFileStamp?
+    /// The config file that last failed to read, where one did and none has
+    /// read since: the bridge says so in the field (`problemNotice`), where
+    /// before a corrupt config was only a log line and typing silently went
+    /// English on the defaults. Nil where the file reads (or is absent).
+    private var problemPath: String?
     /// The latest recheck claimed; a load stores only while its claim is still this one.
     private var generation = 0
+
+    /// What the user is told where the config file couldn't be read, with
+    /// its path; nil where it reads. Read after a `load`, which is what
+    /// finds the problem.
+    public var problemNotice: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return problemPath.map { LinuxEngineNotices.configUnreadable(path: $0) }
+    }
 
     /// `url` nil: the config file as `Config.defaultURL` names it at each recheck. `loadFile` is
     /// the bounded read; a test hands its own to hold a load open while another lands.
@@ -313,6 +327,7 @@ public final class LinuxConfigCache: @unchecked Sendable {
             cached = nil
             stamp = nil
             loggedStamp = nil
+            problemPath = nil
         }
         let knownStamp = stamp
         let knownCached = cached
@@ -320,7 +335,11 @@ public final class LinuxConfigCache: @unchecked Sendable {
         let current = LinuxFileStamp.of(url)
         if let knownCached, current == knownStamp { return knownCached }
         do {
-            let loaded = try loadFile(url)
+            // As Linux can act on it (`LinuxConfigAdapt`): a fresh or shared
+            // config's hosted/apple provider and Apple Notes default are
+            // mapped here, once, so every reader of the settings — the
+            // session and, through this cache, the converter — agrees.
+            let loaded = LinuxConfigAdapt.adapt(try loadFile(url))
             lock.lock()
             defer { lock.unlock() }
             guard claim == generation, cachedURL == url else {
@@ -330,18 +349,21 @@ public final class LinuxConfigCache: @unchecked Sendable {
             cached = loaded
             stamp = current
             loggedStamp = nil
+            problemPath = nil
             return loaded
         } catch {
             lock.lock()
             defer { lock.unlock() }
-            guard claim == generation, cachedURL == url else { return cached ?? knownCached ?? .default }
+            let fallback = cached ?? knownCached ?? LinuxConfigAdapt.adapt(.default)
+            guard claim == generation, cachedURL == url else { return fallback }
+            problemPath = url.path
             if loggedStamp != current {
                 loggedStamp = current
                 FileHandle.standardError.write(Data(
                     "allinoneime-linux: the config file couldn't be read (\(error.localizedDescription)); keeping the last good settings\n".utf8))
             }
             // The stamp is not taken as read: a repaired file is picked up at the next recheck.
-            return cached ?? knownCached ?? .default
+            return fallback
         }
     }
 

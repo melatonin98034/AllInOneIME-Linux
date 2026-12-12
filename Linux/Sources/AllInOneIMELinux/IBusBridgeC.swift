@@ -26,8 +26,6 @@ final class AioimeEngineBox {
         client = CBridgeClient(callbacks: callbacks)
         bridge = SessionBridge(client: client)
         bridge.onWake = { callbacks.wake(callbacks.wakeUserdata) }
-        // A new install types Chinese at once (`LinuxFirstConfig`): written before the first key reads the config.
-        LinuxFirstConfig.ensureOnce()
         // The clipboard watch lives in this process (it starts once): ⌃V's history records from here.
         LinuxClipboardHistory.sharedRecorder.start()
         // `@open`'s index is made ready off the key's thread, so its first key already has the apps.
@@ -122,6 +120,17 @@ public func aioimeShellStart() {
     // The week's store (its salt from the Secret Service, its counts from disk) made ready in
     // the background, so the first field's services don't wait for it.
     LinuxWeekStatsStore.warmUp()
+}
+
+/// `@js`'s child process (`--run-js`, `InlineCode.definition` runs this same executable with it): the code
+/// on standard input, what it prints on standard output, in the platform's JavaScript (QuickJS-ng here, as
+/// `Platform.linux` has it) — as the Mac's `main` answers the same option before anything else starts.
+/// Without this the engine binary ignored the option, stood up an IBus factory instead, and `@js` never
+/// evaluated (round 18).
+@_cdecl("aioime_run_js")
+public func aioimeRunJS() -> Int32 {
+    Platform.current = .linux
+    return InlineCode.runJavaScriptHost()
 }
 
 /// What the C side's main does as it ends (its bus disconnected): the question sessions' processes end with

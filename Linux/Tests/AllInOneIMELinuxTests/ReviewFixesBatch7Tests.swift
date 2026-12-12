@@ -119,16 +119,17 @@ import Testing
         bridge.onWake = { bridge.pump() }
         let clock = LockedBox(Date())
         bridge.pendingNow = { clock.withLock { $0 } }
-        // Field A told "ordinary" a minute ago and never took the focus;
+        // Field A told "password" a minute ago and never took the focus;
         // field B's surrounding telling is fresh. The fresh telling must not
-        // refresh A's stale one into being consumed at B's focus: the field
-        // stays untold, and its selection is not read.
-        bridge.contentTypeChanged(purpose: 0)
+        // refresh A's stale one into being consumed at B's focus: B is not
+        // branded a password field by A's telling, and its selection — told
+        // by B's own client — is read.
+        bridge.contentTypeChanged(purpose: 8)
         clock.withLock { $0 = $0.addingTimeInterval(60) }
         bridge.surroundingTextChanged(client.surrounding)
         bridge.focusIn()
         _ = bridge.key(keyval: 0x40, keycode: 0, state: 0, characters: "@")
-        #expect(bridge.session.composer.selection == nil)
+        #expect(bridge.session.composer.selection?.text == "world")
     }
 
     // MARK: S2 WeekStats bounded read

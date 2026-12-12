@@ -26,11 +26,17 @@ public enum ClaudeSessionLinux {
         [.claude: manager, .codex: codex, .antigravity: antigravity, .kiro: kiro]
     }
 
-    /// The converter every field's session shares, as the Mac's `sharedConverter` is the Mac's: the core's
-    /// own loaders (the config file as it is now, the keys as `APIKeys` finds them — the secret store on
-    /// Linux), with the question sessions above. (No bundled user guide: the Mac ships one in its app; the
-    /// Linux shell has none to ship yet, so a question about AllInOneIME itself gets none.)
-    public static let sharedConverter = Converter(questionSessions: managers)
+    /// The converter every field's session shares, as the Mac's `sharedConverter` is the Mac's: the keys
+    /// as `APIKeys` finds them (the secret store on Linux), with the question sessions above. The config
+    /// is the cache's, not the file read raw: the session's settings and the request's must be the same
+    /// config, and the cache's is the one Linux can act on (`LinuxConfigAdapt` — a fresh config's hosted
+    /// provider, which has no sign-in here, mapped to one whose failure says to add a key; a corrupt
+    /// file keeping the last good settings instead of failing every request). (No bundled user guide:
+    /// the Mac ships one in its app; the Linux shell has none to ship yet, so a question about
+    /// AllInOneIME itself gets none.)
+    public static let sharedConverter = Converter(
+        loadConfig: { LinuxConfigCache.shared.load() },
+        questionSessions: managers)
 
     private static func session(_ backend: any SessionBackend) -> ClaudeSessionManager {
         ClaudeSessionManager(backend: backend, launcher: launcher(backend, executable: { program(backend.agent) }),

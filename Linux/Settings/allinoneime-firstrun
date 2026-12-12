@@ -189,10 +189,15 @@ class FirstRunWindow(Gtk.Window):
         box.pack_start(self.step(
             tr("4 · 试着打字", "4 · Try typing"),
             tr("从键盘菜单选 AllInOneIME，点进输入框，打 nihao——候选会随打随现，"
-               "空格选第一个。再打 @ 和命令名，看看 @ 命令。",
+               "空格选第一个。再打 @ 和命令名，看看 @ 命令。中文和英文默认都开、"
+               "起始输入为中文，所以拼音直接能打；想改在设置 →「通用」里勾选"
+               "输入语言、选起始输入。",
                "Pick AllInOneIME from the keyboard menu, click the field, and type nihao — "
                "the candidates appear as you type; Space takes the first. Then type @ and a "
-               "command's name to see the @ commands.")), False, False, 0)
+               "command's name to see the @ commands. Chinese and English are both on for a "
+               "new install and fields start in Chinese, so pinyin types at once; to change "
+               "that, tick the input languages and pick the start input in Settings → "
+               "General.")), False, False, 0)
         entry = Gtk.Entry()
         entry.set_placeholder_text(tr("点这里打 nihao…", "Click here and type nihao…"))
         box.pack_start(entry, False, False, 0)

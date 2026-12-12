@@ -5,7 +5,8 @@
 // Mac's keychain items carry them in theirs.
 //
 // Every function returns 0 when it did its work (for a read or an attribute lookup: the item is there),
-// 1 when there is no such item, and -1 on an error, with a message in `error_out` then. Every string a
+// 1 when there is no such item, 2 when the item is there but its keyring is locked, and -1 on another
+// error, with a message in `error_out` for 2 and -1. Every string a
 // function hands out is the caller's to release with `aioime_secret_string_free`. The calls block on the
 // keyring's answer; the core calls its store from its request work, once per process, never per keystroke.
 
@@ -22,7 +23,18 @@
 int aioime_secret_write(const char *service, const char *account, const char *secret, const char *label,
                         const char *comment, const char *ending, const char *saved, char **error_out);
 
-/// The secret kept under (service, account), in `secret_out`.
+/// `aioime_secret_write` that never prompts: where no unlocked default
+/// collection exists it fails without asking the keyring to create or
+/// unlock one. For background keeps (the week stats' salt), which happen
+/// behind typing and must not steal its focus; a user's own save uses
+/// `aioime_secret_write`, where the prompt is theirs to answer.
+int aioime_secret_write_no_prompt(const char *service, const char *account, const char *secret,
+                                  const char *label, const char *comment, const char *ending,
+                                  const char *saved, char **error_out);
+
+/// The secret kept under (service, account), in `secret_out`. Never
+/// prompts: no item is 1, a locked one is 2 (the key is there; it just
+/// can't be read until the keyring is unlocked).
 int aioime_secret_read(const char *service, const char *account, char **secret_out, char **error_out);
 
 /// Removes the item under (service, account) (1: there was none).

@@ -85,7 +85,14 @@ public enum LinuxWeekSalt {
                 },
                 write: { value in
                     var error: UnsafeMutablePointer<CChar>?
-                    let status = aioime_secret_write(service, account, value, service,
+                    // No prompt, ever: this keep happens a moment after a
+                    // count, behind typing — on a clean user it was the
+                    // create-a-keyring dialog stealing the focus (and the
+                    // pinyin) mid-sentence. Where no unlocked default
+                    // collection exists the salt isn't kept and the apps
+                    // aren't counted (`keep`), until a user action (saving
+                    // a key in Settings) makes one.
+                    let status = aioime_secret_write_no_prompt(service, account, value, service,
                                                      "The salt of this machine's week stats (apps are counted as its hashes)",
                                                      "", "", &error)
                     if let error { aioime_secret_string_free(error) }

@@ -6,10 +6,9 @@ import Glibc
 
 extension Platform {
     /// Linux's: the core's neutral defaults where they already fit (QuickJS for scripts, Foundation's process
-    /// launcher, the system file ops, the heuristic language identifier), and this shell's own
+    /// launcher, the system file ops, the heuristic language identifier, the date rules alone), and this shell's own
     /// where they don't: the small values in a file (`FileKeyValueStore`), the keys named as Linux names them
-    /// (Ctrl, not ⌘), the user's languages from the locale, the days written relative to today for
-    /// reminders (`LinuxRelativeDays`: the core's date rules alone don't read 明天 or "tomorrow"), and the secret store on the desktop's Secret Service
+    /// (Ctrl, not ⌘), the user's languages from the locale, and the secret store on the desktop's Secret Service
     /// (`APIKeys.Keychain.secretService`: gnome-keyring or another keyring keeps the API keys, as the login
     /// keychain keeps them on the Mac; with no keyring answering it degrades to the core's unavailable behaviour,
     /// and a key can still come from the login environment).
@@ -21,9 +20,9 @@ extension Platform {
         var platform = Platform()
         platform.defaults = FileKeyValueStore()
         platform.secrets = .secretService
+        platform.dates = LinuxDateDetector()
         platform.terms = .linux
         platform.userLanguages = LocaleUserLanguages()
-        platform.dates = LinuxRelativeDays()
         return platform
     }
 }
@@ -195,5 +194,68 @@ public enum LinuxPNG {
             data[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) }
         }
         return (dimension(at: 16), dimension(at: 20))
+    }
+}
+
+/// The relative days a reminder names, read here: Linux has no NSDataDetector, and the
+/// core's own rules read the clock time, the weekday and the duration but leave
+/// 今天/明天/后天 (today/tomorrow) to the detector — without one, 「明天三点提醒我喝水」
+/// parsed as today at 15:00 with 明天 left in the title, and in round 18 was never
+/// stored at all. A day word, with the part of the day written after it where there
+/// is one (明天下午, tomorrow evening): the moment is that day at the part's usual
+/// hour, which the core's parser then reads as the day and, where no clock time is
+/// written, the part. Everything else stays the core rules' to read.
+public struct LinuxDateDetector: DateDetector {
+    var now: @Sendable () -> Date
+
+    public init(now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
+    }
+
+    public func dates(in text: String) -> [ReminderParser.Match] {
+        let calendar = ReminderParser.localCalendar
+        let today = calendar.startOfDay(for: now())
+        // Longest first, so 大后天 is not read as 后天 and 明天晚上 keeps its evening.
+        let days: [(word: String, offset: Int, hour: Int?)] = [
+            ("大后天", 3, nil), ("day after tomorrow", 2, nil),
+            ("后天", 2, nil), ("明天", 1, nil), ("明日", 1, nil), ("tomorrow", 1, nil),
+            ("今天", 0, nil), ("今日", 0, nil), ("today", 0, nil), ("tonight", 0, 19),
+        ]
+        let parts: [(word: String, hour: Int)] = [
+            ("凌晨", 0), ("早上", 8), ("早晨", 8), ("上午", 9), ("中午", 12),
+            ("下午", 15), ("傍晚", 18), ("晚上", 19), ("夜里", 21),
+            ("morning", 9), ("afternoon", 15), ("evening", 19), ("night", 21),
+        ]
+        var matches: [ReminderParser.Match] = []
+        var search = text.startIndex
+        while search < text.endIndex {
+            var found: (range: Range<String.Index>, offset: Int, hour: Int?)?
+            for day in days {
+                guard let range = text.range(of: day.word, options: .caseInsensitive,
+                                             range: search..<text.endIndex) else { continue }
+                if found == nil || range.lowerBound < found!.range.lowerBound
+                    || range.lowerBound == found!.range.lowerBound && range.upperBound > found!.range.upperBound {
+                    found = (range, day.offset, day.hour)
+                }
+            }
+            guard var match = found else { break }
+            // The part of the day written right after the day word (明天下午3点: the
+            // clock is the core's to read; 明天晚上: the evening is the time).
+            let rest = text[match.range.upperBound...]
+            for part in parts where rest.lowercased().hasPrefix(part.word)
+                || rest.hasPrefix(" " + part.word) {
+                let length = part.word.count + (rest.hasPrefix(" ") ? 1 : 0)
+                match.range = match.range.lowerBound
+                    ..< text.index(match.range.upperBound, offsetBy: length)
+                match.hour = part.hour
+                break
+            }
+            if let day = calendar.date(byAdding: .day, value: match.offset, to: today),
+               let date = calendar.date(bySettingHour: match.hour ?? 0, minute: 0, second: 0, of: day) {
+                matches.append(ReminderParser.Match(range: match.range, date: date))
+            }
+            search = match.range.upperBound
+        }
+        return matches
     }
 }

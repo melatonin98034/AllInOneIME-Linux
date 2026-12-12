@@ -117,15 +117,25 @@ import Testing
 
     @Test func aPasswordOrUntoldFieldsTextIsNeverRead() {
         let surrounding = SurroundingText(text: "hello world", cursor: 11, anchor: 6)
+        // Told a password field: nothing is read, whatever the client told.
+        var password = FieldContext()
+        LinuxFieldReading.read([.secure, .passwordField, .selectedRange, .selection, .beforeCaret, .text],
+                               surrounding: surrounding, passwordField: true, into: &password)
+        #expect(password.selection == nil)
+        #expect(password.selectedRange == nil)
+        #expect(password.text == nil)
+        #expect(password.passwordFieldUnknown == false)
+        // Never told a content type, but the client tells its text (the ordinary
+        // GTK field): the selection the user made is read, the text around the
+        // caret is not — that still needs a field told ordinary (round 19).
+        var untold = FieldContext()
+        LinuxFieldReading.read([.secure, .passwordField, .selectedRange, .selection, .beforeCaret, .text],
+                               surrounding: surrounding, passwordField: nil, into: &untold)
+        #expect(untold.selection?.text == "world")
+        #expect(untold.selectedRange == 6..<11)
+        #expect(untold.text == nil)
+        #expect(untold.passwordFieldUnknown == false)
         for passwordField: Bool? in [true, nil] {
-            var context = FieldContext()
-            LinuxFieldReading.read([.secure, .passwordField, .selectedRange, .selection, .beforeCaret, .text],
-                                   surrounding: surrounding, passwordField: passwordField, into: &context)
-            #expect(context.selection == nil)
-            #expect(context.selectedRange == nil)
-            #expect(context.text == nil)
-            #expect(context.passwordFieldUnknown == (passwordField == nil))
-
             let afterPause = LinuxFieldReading.contextAfterPause(id: 1, surrounding: surrounding,
                                                                  passwordField: passwordField)
             #expect(afterPause.text == nil)

@@ -74,8 +74,10 @@ else
 fi
 trap '[ -n "$CLEANUP" ] && rm -rf "$CLEANUP"' EXIT
 
-# Level one's data: rime-ice's schemas/dictionaries, the shell's own custom/lua, and Quick's staged
-# files — the exact set whose absence made the old package type nothing.
+# Level one's data: rime-ice's schemas/dictionaries, the shell's own custom/lua, Quick's staged
+# files, and Zhuyin's and Wubi 86's (`PinyinScheme.zhuyinData`/`wubiData`: essay.txt, shared with
+# Quick, is already named) — the exact set whose absence made the old package type nothing, and
+# whose Zhuyin/Wubi half was missing until round 19 while the settings still offered both.
 for f in usr/share/allinoneime/rime/rime_ice.schema.yaml \
          usr/share/allinoneime/rime/rime_ice.dict.yaml \
          usr/share/allinoneime/rime/default.yaml \
@@ -85,7 +87,14 @@ for f in usr/share/allinoneime/rime/rime_ice.schema.yaml \
          usr/share/allinoneime/rime/quick5.dict.yaml \
          usr/share/allinoneime/rime/quick5.supplement.dict.yaml \
          usr/share/allinoneime/rime/cangjie5.base.dict.yaml \
-         usr/share/allinoneime/rime/essay.txt; do
+         usr/share/allinoneime/rime/essay.txt \
+         usr/share/allinoneime/rime/bopomofo.schema.yaml \
+         usr/share/allinoneime/rime/zhuyin.yaml \
+         usr/share/allinoneime/rime/terra_pinyin.dict.yaml \
+         usr/share/allinoneime/rime/stroke.schema.yaml \
+         usr/share/allinoneime/rime/stroke.dict.yaml \
+         usr/share/allinoneime/rime/wubi86.schema.yaml \
+         usr/share/allinoneime/rime/wubi86.dict.yaml; do
     [ -s "$STAGE/$f" ] || fail "staged package is missing rime data: $f"
 done
 [ -d "$STAGE/usr/share/allinoneime/rime/lua" ] || fail "staged package is missing rime lua/"
@@ -114,6 +123,10 @@ for f in usr/share/doc/allinoneime/copyright \
          usr/share/doc/allinoneime/licenses/rime-quick-LICENSE \
          usr/share/doc/allinoneime/licenses/rime-cangjie-LICENSE \
          usr/share/doc/allinoneime/licenses/rime-essay-LICENSE \
+         usr/share/doc/allinoneime/licenses/rime-bopomofo-LICENSE \
+         usr/share/doc/allinoneime/licenses/rime-terra-pinyin-LICENSE \
+         usr/share/doc/allinoneime/licenses/rime-stroke-LICENSE \
+         usr/share/doc/allinoneime/licenses/rime-wubi-LICENSE \
          usr/share/doc/allinoneime/licenses/librime-LICENSE \
          usr/share/doc/allinoneime/licenses/librime-lua-LICENSE \
          usr/share/doc/allinoneime/licenses/librime-octagram-LICENSE \
@@ -163,4 +176,4 @@ bad_perms="$(find "$STAGE" -type d ! -perm -o+x -print -quit)"
 bad_perms="$(find "$STAGE" -type f ! -perm -o+r -print -quit)"
 [ -z "$bad_perms" ] || fail "staged file is not world-readable: $bad_perms"
 
-echo "check-package: $1 ok (rime data incl. Quick, manifest, Depends, conffiles, notices; version $VERSION)"
+echo "check-package: $1 ok (rime data incl. Quick, Zhuyin and Wubi, manifest, Depends, conffiles, notices; version $VERSION)"

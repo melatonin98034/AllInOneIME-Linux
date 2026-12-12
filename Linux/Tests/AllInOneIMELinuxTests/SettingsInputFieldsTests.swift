@@ -29,9 +29,20 @@ import Testing
 
         let view = dump(config)
         #expect(view["pinyinScheme"] as? String == "quick5")
-        let schemes = view["pinyinSchemes"] as? [[String: String]] ?? []
-        #expect(schemes.map { $0["id"] ?? "" } == PinyinScheme.allCases.map(\.rawValue))
-        #expect(schemes.first?["nameZh"] == "全拼")
+        let schemes = view["pinyinSchemes"] as? [[String: Any]] ?? []
+        #expect(schemes.map { $0["id"] as? String ?? "" } == PinyinScheme.allCases.map(\.rawValue))
+        #expect(schemes.first?["nameZh"] as? String == "全拼")
+        // Availability is the engine's answer (`LinuxSchemeData`), carried
+        // in the dump so Settings can't keep blocking a scheme whose
+        // data has arrived.
+        #expect(schemes.allSatisfy { $0["available"] is Bool })
+        let available = SettingsSupport.inputFieldsDump(
+            config, awsProfileNames: [], rimeFolder: "/tmp/rime",
+            schemeAvailable: { $0 == .wubi || $0 == .zhuyin })
+        let availableSchemes = available["pinyinSchemes"] as? [[String: Any]] ?? []
+        #expect(availableSchemes.first { $0["id"] as? String == "wubi86" }?["available"] as? Bool == true)
+        #expect(availableSchemes.first { $0["id"] as? String == "bopomofo" }?["available"] as? Bool == true)
+        #expect(availableSchemes.first { $0["id"] as? String == "full" }?["available"] as? Bool == false)
 
         #expect(SettingsSupport.applyChineseCharacters("simplified", to: &config))
         #expect(config.chineseCharacters == .simplified)

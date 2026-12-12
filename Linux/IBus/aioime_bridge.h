@@ -31,6 +31,11 @@ typedef void (*AioimeWakeFn)(void *userdata);
 /* What main does first: the shell's platform, installed before anything reads it. */
 void aioime_shell_start(void);
 
+/* `@js`'s child process (`--run-js`): the code on standard input, evaluated in the platform's
+ * JavaScript (QuickJS-ng), its printed result on standard output; the exit status. Main answers
+ * the option with this alone, before the shell or IBus starts. */
+int32_t aioime_run_js(void);
+
 /* What main does as it ends (its bus disconnected): the question sessions' processes end with it. */
 void aioime_shell_stop(void);
 

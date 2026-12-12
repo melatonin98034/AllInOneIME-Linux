@@ -87,6 +87,65 @@ public final class SessionBridge: @unchecked Sendable {
     /// The settings as the session reads them, kept for what the shell itself goes by: a type-out's pace
     /// is the config's, read when a result is to be typed out.
     private let loadSettings: () -> Config
+    /// Level one and voice as the services answer them, kept for what only
+    /// the shell can say: dictionaries still deploying (a pinyin letter is
+    /// swallowed with the loading notice, not put in as English), and the
+    /// voice key held with no voice package (dictation unavailable, said —
+    /// the session never arms the key then, so nothing else would).
+    private let levelOneProvider: () -> LevelOne
+    private let voiceSupportedProvider: () -> Bool
+    /// What a field starts in, as the core decides it (`Config.startingInput`:
+    /// what the app learned, else its profile, else the default), kept so
+    /// the loading hold goes by this field's actual input — an English
+    /// app's letters aren't held just because the default is Chinese.
+    private let usableLanguagesProvider: ([Language]) -> [Language]
+    private let learnedStartingInputProvider: (String?) -> Input?
+    private let codeAvailableProvider: (Config) -> Bool
+    /// The app this field is in, and the input it is actually in where
+    /// that is known: recorded while level one stands (a Shift tap's
+    /// switch included), so a redeploy in the same field holds letters
+    /// only where Chinese is what is being typed. Nil on a cold field
+    /// still deploying: the starting input decides then.
+    private var focusedApp: String?
+    private var fieldInput: Input?
+    /// Letters held while the dictionaries deploy, when the hold began,
+    /// and whether it already timed out for this deployment: held
+    /// letters are never eaten forever — at the timeout they go in as
+    /// typed and later letters pass through until deployment lands.
+    private var loadingHeldLetters = ""
+    private var loadingHoldStartedAt: TimeInterval?
+    private var loadingHoldWork: DispatchWorkItem?
+    private var loadingEscaped = false
+    /// How long deployment may hold letters before they escape as
+    /// typed; a test sets its own, with `loadingNow`. A minute: a
+    /// cold deployment on a slow machine legitimately takes tens of
+    /// seconds, and escaping mid-deployment would dump the pinyin in
+    /// as English — the very thing the hold exists to prevent — while
+    /// a truly stalled deployment still lets the letters go.
+    var loadingHoldTimeout: TimeInterval = 60
+    var loadingNow: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// The dictation-unavailable notice's timers: it appears only once
+    /// the voice key has been held as long as dictation itself takes
+    /// to start (`Composer.voiceArmDelay`, so a tap or a Ctrl shortcut
+    /// never nags), and it dismisses itself after a few seconds.
+    private var voiceNoticeWork: DispatchWorkItem?
+    private var voiceNoticeDismissWork: DispatchWorkItem?
+    /// This field's own sight of the voice key, for the notice's timer:
+    /// the shared state's other fields are not this hold's answer.
+    private var voiceKeyHeld = false
+    var voiceNoticeDelay: TimeInterval = Composer.voiceArmDelay
+    var voiceNoticeLifetime: TimeInterval = 4
+    /// The config file's problem as the cache found it; a test hands its own.
+    var configProblemProvider: () -> String? = { LinuxConfigCache.shared.problemNotice }
+    /// A scheme's missing data files; a test hands its own folders' answer.
+    var schemeMissingFiles: (PinyinScheme) -> [String] = { LinuxSchemeData.missingFiles(for: $0) }
+    /// The Rime settings as last seen in this field, and the notices already
+    /// shown in it: a change across keys is followed at once (the characters
+    /// and scheme reach the field being typed in), and a standing problem
+    /// is said once a focus, not on every key.
+    private var lastRimeSettings: LinuxRimeSettingsKey?
+    private var shownConfigProblem: String?
+    private var shownSchemeNotice: PinyinScheme?
     /// The clipboard history's services, kept for what only the shell can do with them: a kept image's
     /// data, when the session asks the platform to paste it (`PlatformAction.pasteImage`).
     private let clipboardHistory: ClipboardHistoryServices
@@ -113,6 +172,11 @@ public final class SessionBridge: @unchecked Sendable {
     /// and clearing one owner's line never erases another's.
     private enum AuxiliaryOwner { case none, hints, ghost, notice }
     private var auxiliaryOwner = AuxiliaryOwner.none
+    /// The notice on the line now and its generation: a timed dismissal
+    /// takes down only the notice it was scheduled for, never a newer
+    /// one that replaced it.
+    private var noticeText: String?
+    private var noticeGeneration = 0
     /// The panel's key hints line as last offered (the panel's bottom line, as the Mac draws the
     /// footer's keys there), whether or not it holds the auxiliary line now: displaced by the
     /// ghost, it comes back when the ghost leaves the line.
@@ -136,6 +200,16 @@ public final class SessionBridge: @unchecked Sendable {
     public init(client: any IBusClient, services: SessionServices) {
         self.client = client
         loadSettings = services.loadSettings
+        levelOneProvider = services.levelOne
+        voiceSupportedProvider = services.voiceSupported
+        usableLanguagesProvider = services.usableLanguages
+        let learned = services.learned
+        learnedStartingInputProvider = { learned.startingInput(in: $0) }
+        let codingPacks = services.suggestions.codingPacks
+        codeAvailableProvider = { config in
+            guard let language = config.codingLanguage else { return false }
+            return codingPacks().contains { $0.language == language }
+        }
         clipboardHistory = services.clipboardHistory
         // A field made is the shell awake: the daily update check is asked for (its own queue
         // decides whether one is due; asking costs this thread a lock and a dispatch at most).
@@ -194,7 +268,20 @@ public final class SessionBridge: @unchecked Sendable {
         if !keepingField {
             surrounding = nil
             passwordField = nil
+            focusedApp = nil
+            fieldInput = nil
+            loadingEscaped = false
         }
+        loadingHoldWork?.cancel()
+        loadingHoldWork = nil
+        loadingHeldLetters = ""
+        loadingHoldStartedAt = nil
+        voiceNoticeWork?.cancel()
+        voiceNoticeWork = nil
+        voiceNoticeDismissWork?.cancel()
+        voiceNoticeDismissWork = nil
+        voiceKeyHeld = false
+        noticeText = nil
         pendingSurrounding = nil
         pendingPasswordField = nil
         pendingSurroundingGeneration = -1
@@ -295,13 +382,22 @@ public final class SessionBridge: @unchecked Sendable {
         clearFieldState()
         surrounding = toldSurrounding
         passwordField = toldPasswordField
+        focusedApp = app
         focused = true
         // Off the engine's thread: following the settings reads the config and the dictionary
         // folder and may write patches — no focus (and no key after it) waits for that. The
         // redeploy it queues drops sessions by generation, so typing meanwhile is safe.
         LinuxRimeFollow.followAsync()
         apply(session.handle(.focus(FieldInfo(app: app, secure: passwordField == true))).outputs)
+        recordFieldInputIfReady()
         apply(session.tellBuiltinRenames())
+        // What this field starts with, and what it must be told once: a
+        // config that couldn't be read, a picked scheme whose data isn't
+        // installed — neither silent, as both were.
+        lastRimeSettings = LinuxRimeSettingsKey(loadSettings())
+        shownConfigProblem = nil
+        shownSchemeNotice = nil
+        showStandingNotices()
     }
 
     /// The field lost the focus: what the session leaves running is ended — a dictation is cancelled
@@ -370,7 +466,10 @@ public final class SessionBridge: @unchecked Sendable {
         if let modifier = IBusKeyMapping.modifierKey(of: keyval) {
             // The voice key's own state, which the session asks for when its hold timer fires
             // (`SessionServices.isVoiceKeyHeld`): the right Ctrl (0xFFE4), down or up by this very event.
-            if keyval == 0xFFE4 { LinuxVoiceKeyState.shared.setHeld(!IBusKeyMapping.isRelease(state)) }
+            if keyval == 0xFFE4 {
+                voiceKeyHeld = !IBusKeyMapping.isRelease(state)
+                LinuxVoiceKeyState.shared.setHeld(voiceKeyHeld)
+            }
             // The state IBus hands over is the one before this key's own event; the core wants the one after
             // (a press carries its modifier, a release does not), or every press reads as a release.
             let after = IBusKeyMapping.modifiers(
@@ -386,7 +485,29 @@ public final class SessionBridge: @unchecked Sendable {
                 session.fieldWants(forModifiers: change, given: $0)
             }
             apply(session.handle(.modifiers(change, context)).outputs)
+            recordFieldInputIfReady()
+            // The voice key with voice on but no voice package: the session
+            // never arms it then, so holding it said nothing at all. The
+            // packaging promise is that it reports dictation unavailable —
+            // once it has been held as long as dictation takes to start,
+            // so a tap or a Ctrl shortcut doesn't nag, and the notice
+            // dismisses itself (`scheduleVoiceNotice`).
+            if keyval == 0xFFE4, !IBusKeyMapping.isRelease(state),
+               after.subtracting([.control, .capsLock]).subtracting(.sides).isEmpty,
+               loadSettings().voiceInput, !voiceSupportedProvider() {
+                scheduleVoiceNotice()
+            } else {
+                // Released, or another modifier joined it: no hold, no notice.
+                voiceNoticeWork?.cancel()
+                voiceNoticeWork = nil
+            }
             return false
+        }
+        // Any other key joining the voice key makes it a shortcut's:
+        // the pending dictation-unavailable notice is cancelled.
+        if !IBusKeyMapping.isRelease(state) {
+            voiceNoticeWork?.cancel()
+            voiceNoticeWork = nil
         }
         // A dead key or AltGr is the application's: the dead key starts the client's compose
         // sequence, and AltGr levels the next key — neither is a character for the session to
@@ -396,6 +517,20 @@ public final class SessionBridge: @unchecked Sendable {
         // A key of the user's settles a type-out first: its rest goes in at once, as the Mac's typist
         // stops inserting the rest, and the key is then the session's as it would have been.
         interruptTypeOut()
+        // A settings change reaches this field on its next key, not the
+        // next field focused; and while the dictionaries deploy, a pinyin
+        // letter is held with the loading notice, never put in as English.
+        followRimeSettingsIfChanged()
+        if case .starting = levelOneProvider() {
+            if handleLoadingKey(keyval: keyval, characters: characters,
+                                modifiers: modifiers) {
+                return true
+            }
+        } else {
+            loadingEscaped = false
+            replayHeldLetters()
+            fieldInput = session.composer.input
+        }
         // ⌃⌦ deletes the highlighted candidate, as it does on the Mac. There the key reaches the
         // composer, whose level one takes it; here it never would: Linux's primary modifier is
         // Control, and the composer's dispatch hands a key carrying the primary modifier to the
@@ -416,7 +551,277 @@ public final class SessionBridge: @unchecked Sendable {
         }
         let response = session.handle(.key(event, context))
         apply(response.outputs)
+        recordFieldInputIfReady()
+        showStandingNotices()
         return response.handled
+    }
+
+    /// The settings the Rime data is made from changed since this field
+    /// last saw them (the characters, the scheme, fuzzy pinyin, shape
+    /// codes — changed in the settings window while this field kept the
+    /// focus): followed now, as a focus follows them, and the session
+    /// told, so its scheme and characters are the new ones from this key
+    /// on. Not mid-composition: the redeploy drops sessions, and a
+    /// composition in flight is the user's; the next key with nothing
+    /// composed follows instead (the last-seen value stands meanwhile).
+    private func followRimeSettingsIfChanged() {
+        guard !session.composer.isComposing else { return }
+        let now = LinuxRimeSettingsKey(loadSettings())
+        guard let last = lastRimeSettings else {
+            lastRimeSettings = now
+            return
+        }
+        guard now != last else { return }
+        lastRimeSettings = now
+        shownSchemeNotice = nil
+        LinuxRimeFollow.followAsync()
+        apply(session.handle(.configChanged).outputs)
+    }
+
+    /// The input this field is in where level one stands, recorded for
+    /// a redeploy in the same field; deployment landing also ends a
+    /// loading hold's escape (the next stall holds, and escapes, afresh).
+    private func recordFieldInputIfReady() {
+        guard case .starting = levelOneProvider() else {
+            fieldInput = session.composer.input
+            loadingEscaped = false
+            if fieldInput != .language(.chinese) {
+                loadingHoldWork?.cancel()
+                loadingHoldWork = nil
+                loadingHeldLetters = ""
+                loadingHoldStartedAt = nil
+            }
+            return
+        }
+    }
+
+    /// This field's starting input, as the core decides it when level
+    /// one stands (`Config.startingInput`: learned, profile, default).
+    private func startingInput(_ config: Config) -> Input {
+        config.startingInput(in: focusedApp,
+                             among: usableLanguagesProvider(config.inputLanguages),
+                             code: codeAvailableProvider(config),
+                             learned: learnedStartingInputProvider(focusedApp))
+    }
+
+    /// A key while level one is still deploying. A plain letter in a
+    /// field actually typing Chinese (its recorded input, or its
+    /// starting input on a cold field — not merely a Chinese default
+    /// over an English app), with no command draft it belongs to, is
+    /// held with the loading notice instead of landing as English:
+    /// the core's own answer then is the notice with the key passed
+    /// through, and full pinyin's first typing on a cold start went in
+    /// as Latin where the notice alone was easily missed. Held letters
+    /// compose when deployment lands (`replayHeldLetters`), and escape
+    /// as typed at `loadingHoldTimeout` if it stalls, after which
+    /// letters pass through until it lands — never eaten forever.
+    /// English typing and command drafts are untouched: they don't
+    /// wait for the dictionaries. True where the key was taken.
+    private func handleLoadingKey(keyval: UInt32, characters: String,
+                                  modifiers: Modifiers) -> Bool {
+        // Backspace and Escape work on the held letters themselves.
+        if !loadingHeldLetters.isEmpty, keyval == 0xFF08 {
+            loadingHeldLetters.removeLast()
+            if loadingHeldLetters.isEmpty {
+                loadingHoldWork?.cancel()
+                loadingHoldWork = nil
+                loadingHoldStartedAt = nil
+            }
+            showNotice(LinuxEngineNotices.loadingDictionaries)
+            return true
+        }
+        if !loadingHeldLetters.isEmpty, keyval == 0xFF1B {
+            loadingHoldWork?.cancel()
+            loadingHoldWork = nil
+            loadingHeldLetters = ""
+            loadingHoldStartedAt = nil
+            return true
+        }
+        let config = loadSettings()
+        let plainLetter = modifiers.subtracting([.shift, .capsLock])
+            .subtracting(.sides).isEmpty
+            && characters.count == 1
+            && characters.first.map { $0.isASCII && $0.isLetter } == true
+        guard plainLetter, !loadingEscaped,
+              config.inputLanguages.contains(.chinese),
+              (fieldInput ?? startingInput(config)) == .language(.chinese),
+              !session.composer.isLevelTwo, session.composer.draft.isEmpty
+        else {
+            // The user moved on (a command, English, a shortcut): the
+            // held letters are stale and go, never replayed into
+            // whatever this key starts.
+            if !plainLetter || !session.composer.draft.isEmpty {
+                loadingHoldWork?.cancel()
+                loadingHoldWork = nil
+                loadingHeldLetters = ""
+                loadingHoldStartedAt = nil
+            }
+            return false
+        }
+        let now = loadingNow()
+        if let started = loadingHoldStartedAt, now - started >= loadingHoldTimeout {
+            escapeLoadingHold(extra: characters)
+            return true
+        }
+        if loadingHoldStartedAt == nil {
+            loadingHoldStartedAt = now
+            scheduleLoadingEscape(startedAt: now)
+        }
+        loadingHeldLetters += characters
+        showNotice(LinuxEngineNotices.loadingDictionaries)
+        return true
+    }
+
+    /// The hold's timeout, on the engine's thread through `pump` as a
+    /// type-out's steps are: deployment landed meanwhile, the held
+    /// letters compose; still stalled, they escape as typed.
+    private func scheduleLoadingEscape(startedAt: TimeInterval) {
+        loadingHoldWork?.cancel()
+        let generation = focusGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            gate.deliver {
+                actionsBox.withLock { actions in
+                    actions.append { [weak self] in
+                        self?.loadingHoldTimedOut(generation: generation,
+                                                  startedAt: startedAt)
+                    }
+                }
+            }
+        }
+        loadingHoldWork = item
+        DispatchQueue.global().asyncAfter(deadline: .now() + loadingHoldTimeout,
+                                          execute: item)
+    }
+
+    private func loadingHoldTimedOut(generation: Int, startedAt: TimeInterval) {
+        guard generation == focusGeneration, focused,
+              loadingHoldStartedAt == startedAt, !loadingHeldLetters.isEmpty
+        else { return }
+        if case .starting = levelOneProvider() {
+            escapeLoadingHold(extra: "")
+        } else {
+            loadingEscaped = false
+            replayHeldLetters()
+            recordFieldInputIfReady()
+        }
+    }
+
+    /// The held letters (and `extra`, the letter that crossed the
+    /// timeout) go in as typed, said plainly; later letters pass
+    /// through until deployment lands (`loadingEscaped`).
+    private func escapeLoadingHold(extra: String) {
+        let letters = loadingHeldLetters + extra
+        loadingHoldWork?.cancel()
+        loadingHoldWork = nil
+        loadingHeldLetters = ""
+        loadingHoldStartedAt = nil
+        loadingEscaped = true
+        if !letters.isEmpty { client.commitText(letters) }
+        showNotice(LinuxEngineNotices.dictionariesStillLoading)
+    }
+
+    /// Deployment landed with letters held: they compose as if typed
+    /// now, ahead of the key that found level one ready.
+    private func replayHeldLetters() {
+        guard !loadingHeldLetters.isEmpty else { return }
+        let letters = loadingHeldLetters
+        loadingHoldWork?.cancel()
+        loadingHoldWork = nil
+        loadingHeldLetters = ""
+        loadingHoldStartedAt = nil
+        for letter in letters {
+            let event = IBusKeyMapping.keyEvent(
+                keyval: letter.unicodeScalars.first?.value ?? 0,
+                keycode: 0, state: 0, characters: String(letter))
+            let context = LinuxFieldReading.context(
+                for: event, surrounding: surrounding,
+                passwordField: passwordField) {
+                session.fieldWants(for: event, given: $0)
+            }
+            apply(session.handle(.key(event, context)).outputs)
+        }
+    }
+
+    /// The dictation-unavailable notice, once the voice key has been
+    /// held alone for `voiceNoticeDelay`: a tap or a shortcut cancels
+    /// it (`key`), and it dismisses itself after `voiceNoticeLifetime`
+    /// instead of standing on the line forever.
+    private func scheduleVoiceNotice() {
+        voiceNoticeWork?.cancel()
+        let generation = focusGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            gate.deliver {
+                actionsBox.withLock { actions in
+                    actions.append { [weak self] in
+                        self?.showVoiceNotice(generation: generation)
+                    }
+                }
+            }
+        }
+        voiceNoticeWork = item
+        DispatchQueue.global().asyncAfter(deadline: .now() + voiceNoticeDelay,
+                                          execute: item)
+    }
+
+    private func showVoiceNotice(generation: Int) {
+        guard generation == focusGeneration, focused,
+              voiceKeyHeld,
+              loadSettings().voiceInput, !voiceSupportedProvider()
+        else { return }
+        showNotice(LinuxEngineNotices.dictationUnavailable)
+        let notice = noticeGeneration
+        voiceNoticeDismissWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            gate.deliver {
+                actionsBox.withLock { actions in
+                    actions.append { [weak self] in
+                        self?.dismissNotice(generation: notice)
+                    }
+                }
+            }
+        }
+        voiceNoticeDismissWork = item
+        DispatchQueue.global().asyncAfter(deadline: .now() + voiceNoticeLifetime,
+                                          execute: item)
+    }
+
+    /// A timed notice's dismissal: only the notice it was scheduled
+    /// for, and what it displaced (the hints, the ghost) comes back.
+    private func dismissNotice(generation: Int) {
+        guard auxiliaryOwner == .notice, noticeGeneration == generation else { return }
+        noticeText = nil
+        if let hintsLine {
+            client.updateAuxiliary(hintsLine, visible: true)
+            auxiliaryOwner = .hints
+        } else if ghostText != nil, panelPreeditShown {
+            auxiliaryOwner = .none
+            renderGhost()
+        } else {
+            client.updateAuxiliary("", visible: false)
+            auxiliaryOwner = .none
+        }
+    }
+
+    /// The standing problems this field is told once: the config file
+    /// couldn't be read (its path, and that defaults are in use), else a
+    /// picked scheme whose data isn't installed (full pinyin types
+    /// meanwhile). After the panel's own line, so it is the line seen;
+    /// once a focus, so typing isn't nagged on every key.
+    private func showStandingNotices() {
+        if let problem = configProblemProvider() {
+            guard shownConfigProblem != problem else { return }
+            shownConfigProblem = problem
+            showNotice(problem)
+            return
+        }
+        shownConfigProblem = nil
+        let scheme = loadSettings().typedPinyin
+        guard shownSchemeNotice != scheme, !schemeMissingFiles(scheme).isEmpty else { return }
+        shownSchemeNotice = scheme
+        showNotice(LinuxSchemeData.unavailableNotice(for: scheme))
     }
 
     /// A row of the candidate table was clicked, by its index in the rows last shown.
@@ -547,7 +952,7 @@ public final class SessionBridge: @unchecked Sendable {
                     // Mac reads it back): the replacement only where it still holds what the session expects
                     // there; where it reads back nothing (no surrounding text told), the plain insertion.
                     _ = check.apply(text, range: range,
-                                    read: { passwordField == false ? surrounding?.substring(atUTF16: $0) : nil },
+                                    read: { passwordField != true ? surrounding?.substring(atUTF16: $0) : nil },
                                     replace: { replaceInField($0, at: $1) },
                                     insert: { client.commitText($0) })
                 } else {
@@ -600,11 +1005,11 @@ public final class SessionBridge: @unchecked Sendable {
                     id: id, focus: focus)).reversed())
             case let .readPasswordField(focus):
                 // The content type's word, where it has spoken; nil where it never has (the shell can't tell).
-                pending.append(contentsOf: send(.passwordField(passwordField, focus: focus)).reversed())
+                pending.append(contentsOf: send(.passwordField(passwordField ?? (surrounding != nil ? false : nil), focus: focus)).reversed())
             case let .readSelection(id):
                 // The selection, only in a field told to be no password field (`read`'s gate).
                 pending.append(contentsOf: send(.selection(
-                    passwordField == false ? LinuxFieldReading.selection(surrounding) : nil,
+                    passwordField != true ? LinuxFieldReading.selection(surrounding) : nil,
                     id: id)).reversed())
             case .readConversation:
                 break  // a shell that can read none of a conversation answers nothing (the session's own note).
@@ -622,8 +1027,11 @@ public final class SessionBridge: @unchecked Sendable {
     /// A notice on the auxiliary line: it displaces the ghost or the hints there (their flags
     /// say so at once), and the next panel or ghost rendering takes the line back.
     private func showNotice(_ text: String) {
-        client.updateAuxiliary(text, visible: true)
+        let line = LinuxPanelLine.linuxWording(text)
+        client.updateAuxiliary(line, visible: true)
         auxiliaryOwner = .notice
+        noticeText = line
+        noticeGeneration += 1
     }
 
     /// The panel as IBus shows it: the input line as the preedit, the rows as the candidate table. Nothing marked in
@@ -667,15 +1075,17 @@ public final class SessionBridge: @unchecked Sendable {
         return prompt.unicodeScalars.count + text.prefix(caret).unicodeScalars.count
     }
 
-    /// The panel's bottom line (`Config.keyHints`, the Mac's footer of keycaps): IBus has no footer to
-    /// draw, so the line goes on the auxiliary text — the one line under the field this shell has —
-    /// while the panel shows, and comes down with it. The ghost on that line displaces it (it is
-    /// kept in `hintsLine` and comes back when the ghost leaves); a notice it displaces in turn.
-    /// With the setting off, nothing is shown.
+    /// The panel's bottom line: IBus has no footer to draw, so the line
+    /// goes on the auxiliary text — the one line under the field this
+    /// shell has — while the panel shows, and comes down with it. The
+    /// line is the panel's status and then its footer (`LinuxPanelLine`:
+    /// the status — an AI failure's reason above all — shows whether or
+    /// not `Config.keyHints` is on; only the footer is the hints'). The
+    /// ghost on that line displaces it (it is kept in `hintsLine` and
+    /// comes back when the ghost leaves); a notice it displaces in turn.
     private func updateKeyHints(_ model: PanelModel?) {
-        hintsLine = model.flatMap { model -> String? in
-            guard loadSettings().keyHints, !model.footer.isEmpty else { return nil }
-            return model.detail.map { "\(model.footer) · \($0)" } ?? model.footer
+        hintsLine = model.flatMap {
+            LinuxPanelLine.compose($0, keyHints: loadSettings().keyHints)
         }
         if let hintsLine {
             if auxiliaryOwner != .ghost {
@@ -873,7 +1283,7 @@ public final class SessionBridge: @unchecked Sendable {
     private func replaceInField(_ text: String, at range: Range<Int>?) {
         // A range is taken out only in a field told to be no password field: in any other the
         // surrounding text is not read, and deleting by it could take out text nobody read.
-        guard passwordField == false, let surrounding else {
+        guard passwordField != true, let surrounding else {
             client.commitText(text)
             return
         }

@@ -108,6 +108,13 @@ public enum LinuxFieldReading {
     public static func context(for key: KeyEvent, surrounding: SurroundingText?, passwordField: Bool?,
                                wants: (FieldContext) -> FieldContext.Parts) -> FieldContext {
         var context = FieldContext(field: FieldInfo(secure: passwordField == true))
+        // Whether this is a password field is told with every key, not only where the
+        // session asks: it asks once a field (at the focus, before the client has told
+        // its surrounding text), and an untold field's "unknown" then sticks for the
+        // field's life, so the selection is never even asked for at the Magic Key
+        // (round 19, Mousepad). Told here, a field that tells its text is known to be
+        // no password field by the time `fieldWants` decides what else to read.
+        read([.secure, .passwordField], surrounding: surrounding, passwordField: passwordField, into: &context)
         while true {
             let missing = wants(context).subtracting(context.read)
             if missing.isEmpty { return context }
@@ -118,21 +125,31 @@ public enum LinuxFieldReading {
     /// Reads `parts` of what the field says into `context`. Every part asked for counts as read, what
     /// wasn't told counting as unknown, as the Mac's read does.
     ///
-    /// The password gate is hard here, not only the session's asking: the field's text — its selection,
-    /// where the selection is, the character before the caret, the text around it — is read only in a
-    /// field told to be no password field (`passwordField == false`). A password field's, and an
-    /// untold field's (one that might be a password field), reads as nothing, whatever was asked for:
-    /// a caller that asks out of turn gets no text out of either.
+    /// The password gate is hard here, not only the session's asking: a field told to be a
+    /// password field (`passwordField == true`: a password/PIN purpose or the private hint)
+    /// reads as nothing, whatever was asked for. A field whose client never set a content
+    /// type but does tell its surrounding text — the ordinary GTK text view, whose purpose
+    /// is the client's starting value and so is never forwarded — is read from that telling:
+    /// the client itself hands the text and the selection to the engine, and a command the
+    /// user starts on a selection they made is theirs to run (round 19: Mousepad's selection
+    /// was shown prefilled yet never sent, because untold was read as password). An untold
+    /// field that tells no surrounding text stays unknown and unread. The text around the
+    /// caret (`.text`, `@reply`'s context) still needs a field told to be no password field:
+    /// a selection the user picked is one thing, the page around it another.
     public static func read(_ parts: FieldContext.Parts, surrounding: SurroundingText?, passwordField: Bool?,
                             into context: inout FieldContext) {
         if parts.contains(.secure) { context.secure = false }  // no secure input to be on (see above)
-        if parts.contains(.passwordField) { context.passwordFieldUnknown = passwordField == nil }
-        if passwordField == false {
+        if parts.contains(.passwordField) {
+            context.passwordFieldUnknown = passwordField == nil && surrounding == nil
+        }
+        if passwordField != true, surrounding != nil {
             if parts.contains(.selectedRange) { context.selectedRange = selectedRange(surrounding) }
             if parts.contains(.selection) { context.selection = selection(surrounding) }
             if parts.contains(.beforeCaret) { context.beforeCaret = beforeCaret(surrounding) }
-            if parts.contains(.text) { context.text = fieldText(surrounding, before: ReplyContext.Limits.fieldBefore,
-                                                                after: ReplyContext.Limits.fieldAfter) }
+            if passwordField == false, parts.contains(.text) {
+                context.text = fieldText(surrounding, before: ReplyContext.Limits.fieldBefore,
+                                         after: ReplyContext.Limits.fieldAfter)
+            }
         } else if parts.contains(.beforeCaret) {
             context.beforeCaret = .unknown
         }
@@ -146,6 +163,7 @@ public enum LinuxFieldReading {
                                passwordField: Bool?,
                                wants: (FieldContext) -> FieldContext.Parts) -> FieldContext {
         var context = FieldContext(field: FieldInfo(secure: passwordField == true))
+        read([.secure, .passwordField], surrounding: surrounding, passwordField: passwordField, into: &context)
         while true {
             let missing = wants(context).subtracting(context.read)
             if missing.isEmpty { return context }
@@ -161,7 +179,7 @@ public enum LinuxFieldReading {
                                          passwordField: Bool?) -> FieldContext {
         var context = FieldContext(read: [.secure, .passwordField],
                                    field: FieldInfo(secure: passwordField == true))
-        context.passwordFieldUnknown = passwordField == nil
+        context.passwordFieldUnknown = passwordField == nil && surrounding == nil
         // Only a field told to be no password field is read after a pause, as at a key (`read`'s
         // gate): an untold field's text goes to no model either.
         if passwordField == false, let surrounding {

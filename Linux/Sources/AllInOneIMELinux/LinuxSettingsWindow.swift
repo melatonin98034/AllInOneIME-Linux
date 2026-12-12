@@ -55,6 +55,15 @@ public enum LinuxSettingsWindow {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
+        // The window starts from the user's home, never from this process's
+        // working directory: the engine inherits the IBus daemon's, which
+        // can be a folder the user cannot enter (wherever the daemon was
+        // launched from, or one since deleted), and Foundation's
+        // `Process.run` then refuses the start outright — "Permission
+        // denied" for a program that launches fine by hand, which is how
+        // `@settings` and stats failed in round 18 while the manual
+        // launch worked. The window needs no particular folder.
+        process.currentDirectoryURL = Self.spawnDirectory
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
@@ -72,6 +81,14 @@ public enum LinuxSettingsWindow {
             runningBox.withLock { if $0[program] === process { $0[program] = nil } }
         }
         return true
+    }
+
+    /// The folder the window starts in: the user's home where it can be
+    /// entered, else the root folder, which always can.
+    static var spawnDirectory: URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return FileManager.default.isExecutableFile(atPath: home.path)
+            ? home : URL(fileURLWithPath: "/")
     }
 
     /// Where `program` is: beside this process first — `/proc/self/exe` resolved through its

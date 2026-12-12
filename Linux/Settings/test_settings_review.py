@@ -42,6 +42,30 @@ class Widget:
     def get_label(self):
         return self._text
 
+    def set_halign(self, align):
+        self.halign = align
+
+    def set_valign(self, align):
+        self.valign = align
+
+    def set_hexpand(self, expand):
+        self.hexpand = expand
+
+    def set_sensitive(self, sensitive):
+        self.sensitive = sensitive
+
+    def set_line_wrap(self, _wrap):
+        pass
+
+    def set_no_show_all(self, _flag):
+        pass
+
+    def show(self):
+        self.shown = True
+
+    def hide(self):
+        self.shown = False
+
 
 class Label(Widget):
     pass
@@ -97,6 +121,9 @@ class ComboBoxText(Widget):
     def get_model(self):
         return None
 
+    def get_child(self):
+        return None
+
 
 class Notebook(Widget):
     def __init__(self):
@@ -141,6 +168,21 @@ class Switch(Check):
     pass
 
 
+class GtkSwitch(Widget):
+    """The window's own switch construction (`make_switch`), alignment recorded."""
+
+    def __init__(self):
+        super().__init__()
+        self.active = False
+        self.halign = self.valign = self.hexpand = None
+
+    def get_active(self):
+        return self.active
+
+    def set_active(self, active):
+        self.active = active
+
+
 class Spin:
     def __init__(self, value):
         self.value = value
@@ -155,7 +197,8 @@ def install_gtk_stub():
     repository = types.ModuleType("gi.repository")
     gtk = types.SimpleNamespace(
         Label=Label, Frame=Frame, Window=Window, Dialog=Dialog, Entry=Entry,
-        ComboBoxText=ComboBoxText, Notebook=Notebook)
+        ComboBoxText=ComboBoxText, Notebook=Notebook, Switch=GtkSwitch,
+        Align=types.SimpleNamespace(START="start", CENTER="center", END="end"))
     glib = types.SimpleNamespace(timeout_add=lambda *_a: 1,
                                  idle_add=lambda fn: fn())
     repository.Gtk = gtk
@@ -461,6 +504,279 @@ class TestConnectionTimeoutTest(unittest.TestCase):
         source = (HERE / "allinoneime-settings").read_text()
         self.assertIn('self.run_long(["test-connection"], done, timeout=320)',
                       source)
+
+
+class SwitchLayoutTest(unittest.TestCase):
+    def test_switch_is_natural_width_not_filling(self):  # #9 blue bar
+        switch = settings.make_switch()
+        self.assertEqual(switch.halign, "start")
+        self.assertEqual(switch.valign, "center")
+        self.assertFalse(switch.hexpand)
+
+    def test_every_switch_goes_through_make_switch(self):  # #9
+        source = (HERE / "allinoneime-settings").read_text()
+        # The one bare construction left is inside make_switch itself.
+        self.assertEqual(source.count("Gtk.Switch()"), 1)
+        self.assertGreaterEqual(source.count("= make_switch()"), 20)
+
+
+class DumpErrorBannerTest(unittest.TestCase):
+    def test_banner_names_file_detail_and_what_to_do(self):  # #2
+        text = settings.dump_error_banner(
+            "config.json: invalid JSON at line 3",
+            "/home/u/.config/allinoneime/config.json")
+        self.assertIn("/home/u/.config/allinoneime/config.json", text)
+        self.assertIn("invalid JSON at line 3", text)
+        self.assertIn("damaged", text)
+        self.assertIn("move it aside", text)
+        self.assertIn("saving could overwrite", text)
+
+    def test_banner_chinese(self):  # #2
+        text = settings.dump_error_banner("boom", "/x/config.json", chinese=True)
+        self.assertIn("配置文件可能已损坏", text)
+        self.assertIn("/x/config.json", text)
+        self.assertIn("重试", text)
+
+    def window_with_banner(self):
+        window = bare_window()
+        window.data["about"]["configPath"] = "/x/allinoneime/config.json"
+        window.error_banner = Label()
+        window.error_banner_row = Widget()
+        window.error_banner_row._children = [window.error_banner]
+        window.notebook = Widget()
+        window.notebook.sensitive = True
+        return window
+
+    def test_failed_dump_shows_banner_and_greys_pages(self):  # #2
+        window = self.window_with_banner()
+        window.run_async = lambda args, done=None, **_kw: done(
+            False, "", "config.json is damaged")
+        window.refresh()
+        self.assertIn("/x/allinoneime/config.json",
+                      window.error_banner.get_text())
+        self.assertIn("config.json is damaged", window.error_banner.get_text())
+        self.assertTrue(window.error_banner_row.shown)
+        self.assertFalse(window.notebook.sensitive)
+
+    def test_good_dump_hides_banner_and_ungreys(self):  # #2
+        window = self.window_with_banner()
+        window.show_dump_error("damaged")
+        for page in settings.PAGES:
+            setattr(window, "fill_" + page, lambda: None)
+        window.apply_language = lambda: None
+        window.run_async = lambda args, done=None, **_kw: done(True, "{}", "")
+        window.refresh()
+        self.assertFalse(window.error_banner_row.shown)
+        self.assertTrue(window.notebook.sensitive)
+
+
+class UnavailableSchemeTest(unittest.TestCase):
+    SCHEMES = [{"id": "full", "nameZh": "全拼", "nameEn": "Full pinyin"},
+               {"id": "wubi86", "nameZh": "五笔86", "nameEn": "Wubi 86"},
+               {"id": "bopomofo", "nameZh": "注音", "nameEn": "Zhuyin"}]
+
+    def test_rows_marked_unavailable(self):  # #6
+        window = bare_window()
+        window.data["uiLanguage"] = "en"
+        combo = ComboBoxText()
+        window.fill_choice_combo(combo, self.SCHEMES, "full",
+                                 unavailable=settings.UNAVAILABLE_SCHEMES)
+        rows = dict(combo.rows)
+        self.assertEqual(rows["full"], "Full pinyin")
+        self.assertIn("unavailable", rows["wubi86"])
+        self.assertIn("unavailable", rows["bopomofo"])
+        self.assertEqual(combo.get_active_id(), "full")
+
+    def test_picking_unavailable_reverts_to_saved(self):  # #6
+        window = bare_window()
+        window.data["pinyinScheme"] = "full"
+        window.scheme_combo = ComboBoxText()
+        for entry in self.SCHEMES:
+            window.scheme_combo.append(entry["id"], entry["nameEn"])
+        window.scheme_combo.set_active_id("wubi86")
+        window.characters_combo = ComboBoxText()
+        window.on_scheme_changed(None)
+        self.assertEqual(window.scheme_combo.get_active_id(), "full")
+        self.assertTrue(window.messages and window.messages[-1][1])
+        self.assertIn("Wubi 86", window.messages[-1][0])
+
+    def general_window(self, saved_scheme, picked_scheme):
+        window = bare_window()
+        window.data["pinyinScheme"] = saved_scheme
+        window.language_checks = {"zh": Check(True)}
+        window.output_checks = {"en": Check(True)}
+        window.output_first_combo = ComboBoxText()
+        window.output_first_combo.append("en", "en")
+        window.output_first_combo.set_active_id("en")
+        for attr, ident in [("trigger_combo", "@"), ("default_combo", "zh"),
+                            ("scheme_combo", picked_scheme),
+                            ("characters_combo", "system"),
+                            ("candidate_layout_combo", "horizontal"),
+                            ("action_key_combo", "enter")]:
+            combo = ComboBoxText()
+            combo.append(ident, ident)
+            combo.set_active_id(ident)
+            setattr(window, attr, combo)
+        window.clip_switch = Switch(False)
+        window.clip_limit = Spin(20)
+        window.fuzzy_checks = {}
+        window.use_selection_switch = Switch(True)
+        window.saved = []
+        window.save_steps = lambda steps, **kw: window.saved.append(steps)
+        return window
+
+    def test_save_refuses_newly_picked_unavailable(self):  # #6
+        window = self.general_window("full", "bopomofo")
+        window.on_save_general(None)
+        self.assertEqual(window.saved, [])
+        self.assertTrue(window.messages and window.messages[-1][1])
+
+    def test_save_keeps_already_saved_unavailable_untouched(self):  # #6
+        window = self.general_window("wubi86", "wubi86")
+        window.on_save_general(None)
+        self.assertEqual(len(window.saved), 1)
+        self.assertNotIn("scheme", [s[0] for s in window.saved[0]])
+
+    def test_engine_available_schemes_can_be_picked_and_saved(self):
+        # The dump carries the engine's availability: once Wubi/Zhuyin
+        # data is in place, Settings must not keep blocking them from a
+        # hard-coded list.
+        schemes = [dict(entry, available=True) for entry in self.SCHEMES]
+        window = bare_window()
+        window.data["uiLanguage"] = "en"
+        window.data["pinyinScheme"] = "full"
+        window.data["pinyinSchemes"] = schemes
+        combo = ComboBoxText()
+        window.fill_choice_combo(combo, schemes, "full",
+                                 unavailable=window.unavailable_schemes())
+        self.assertNotIn("unavailable", dict(combo.rows)["wubi86"])
+        self.assertNotIn("unavailable", dict(combo.rows)["bopomofo"])
+
+        window.scheme_combo = ComboBoxText()
+        for entry in schemes:
+            window.scheme_combo.append(entry["id"], entry["nameEn"])
+        window.scheme_combo.set_active_id("wubi86")
+        window.characters_combo = ComboBoxText()
+        window.characters_combo.append("system", "system")
+        window.characters_combo.set_active_id("system")
+        window.on_scheme_changed(None)
+        self.assertEqual(window.scheme_combo.get_active_id(), "wubi86")
+
+        save_window = self.general_window("full", "bopomofo")
+        save_window.data["pinyinSchemes"] = schemes
+        save_window.on_save_general(None)
+        self.assertEqual(len(save_window.saved), 1)
+        self.assertIn(["scheme", "bopomofo"], save_window.saved[0])
+
+
+class NotesDestinationTest(unittest.TestCase):
+    def window_with_notes(self, destination, folder=""):
+        window = bare_window()
+        window.data["notes"]["destination"] = destination
+        window.data["notes"]["folder"] = folder
+        window.notes_combo = ComboBoxText()
+        window.fill_notes_destination(destination)
+        window.notes_folder = Entry()
+        window.notes_folder.set_text(folder)
+        window.saved = []
+        window.save_steps = lambda steps, **kw: window.saved.append(steps)
+        return window
+
+    def test_default_shows_local_markdown_folder(self):  # #8
+        window = self.window_with_notes("notes")
+        self.assertEqual(window.notes_combo.rows[0],
+                         ("notes", "Notes folder (local Markdown)"))
+        self.assertEqual(window.notes_combo.get_active_id(), "notes")
+        self.assertNotIn("unavailable",
+                         " ".join(text for _i, text in window.notes_combo.rows))
+        self.assertNotIn("Apple Notes",
+                         " ".join(text for _i, text in window.notes_combo.rows))
+
+    def test_normalize_default_is_notes(self):  # #8
+        self.assertEqual(settings.normalize_data({})["notes"]["destination"],
+                         "notes")
+
+    def test_folder_and_unknown_destinations(self):  # #8
+        window = self.window_with_notes("folder")
+        self.assertEqual([r[0] for r in window.notes_combo.rows],
+                         ["folder", "notion"])
+        window = self.window_with_notes("icloud")
+        self.assertIn("unavailable", dict(window.notes_combo.rows)["icloud"])
+
+    def test_saving_default_writes_nothing_and_says_where(self):  # #8
+        window = self.window_with_notes("notes")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [])
+        self.assertIn("local Notes folder", window.messages[-1][0])
+
+    def test_folder_edit_is_not_discarded_by_the_default_destination(self):
+        window = self.window_with_notes("notes", folder="/old")
+        window.notes_folder.set_text("/new")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [[["notes-folder", "/new"]]])
+
+    def test_folder_edit_is_kept_with_notion_selected(self):
+        window = self.window_with_notes("notion", folder="/old")
+        window.notes_folder.set_text("/new")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [[["notes-folder", "/new"],
+                                          ["notes-destination", "notion"]]])
+
+    def test_folder_edit_is_not_discarded_by_an_unavailable_destination(self):
+        window = self.window_with_notes("icloud", folder="/old")
+        window.notes_folder.set_text("/new")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [[["notes-folder", "/new"]]])
+
+
+class ProviderDisplayTest(unittest.TestCase):
+    def window_with_provider(self, provider):
+        window = bare_window()
+        window.data["uiLanguage"] = "en"
+        window.data["provider"] = provider
+        window.provider_combo = ComboBoxText()
+        window.provider_note = Label()
+        window.edit_combo = ComboBoxText()
+        for name in settings.OFFERED:
+            window.edit_combo.append(name, name)
+        window.aws_profile_combo = ComboBoxText()
+        window.backend_radios = {}
+        window.autocomplete_switch = Switch(False)
+        window.fill_ai()
+        return window
+
+    def test_hosted_named_unavailable_with_guidance(self):  # #1 display side
+        window = self.window_with_provider("hosted")
+        rows = dict(window.provider_combo.rows)
+        self.assertIn("AllInOneIME Cloud (hosted)", rows["hosted"])
+        self.assertIn("unavailable", rows["hosted"])
+        self.assertEqual(window.provider_combo.get_active_id(), "hosted")
+        note = window.provider_note.get_text()
+        self.assertIn("unavailable", note)
+        self.assertIn("pick bedrock, anthropic, gemini or openai", note)
+
+    def test_apple_named_unavailable(self):  # #1 display side
+        window = self.window_with_provider("apple")
+        self.assertIn("Apple Intelligence (apple)",
+                      dict(window.provider_combo.rows)["apple"])
+
+    def test_offered_provider_shows_plainly(self):  # #1 display side
+        window = self.window_with_provider("openai")
+        self.assertEqual([r[0] for r in window.provider_combo.rows],
+                         settings.OFFERED)
+        self.assertNotIn("unavailable", window.provider_note.get_text())
+
+
+class NewCopyTranslationTest(unittest.TestCase):
+    def test_new_static_copy_has_chinese(self):
+        for text in ("Notes folder (local Markdown)", "Try again",
+                     "A typing scheme marked unavailable hasn't its data installed yet, "
+                     "so it can't be picked here; picking one would "
+                     "silently fall back to full pinyin.",
+                     "Chinese and English are on for a new install and fields start in "
+                     "Chinese, so pinyin types at once; uncheck Chinese (or set Start "
+                     "input to English) if you type English only."):
+            self.assertIn(text, settings.ZH)
 
 
 if __name__ == "__main__":

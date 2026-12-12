@@ -141,8 +141,9 @@ import Testing
         _ = secret.key(keyval: 0x40, keycode: 0, state: 0, characters: "@")
         #expect(secret.session.composer.selection == nil)
 
-        // Never told a content type: a reset does not invent one from any cache, and the field
-        // stays unread (the owner's rule for a field that might be a password field).
+        // Never told a content type, but the client tells its text: a reset does not
+        // invent a type from any cache, and the selection the client told is still
+        // the draft's (round 19: the ordinary GTK field).
         let untoldClient = RecordingIBusClient()
         untoldClient.setField("hello world", cursor: 11, anchor: 6)
         let untold = makeBridge(client: untoldClient)
@@ -150,7 +151,7 @@ import Testing
         untold.surroundingTextChanged(untoldClient.surrounding)
         untold.reset()
         _ = untold.key(keyval: 0x40, keycode: 0, state: 0, characters: "@")
-        #expect(untold.session.composer.selection == nil)
+        #expect(untold.session.composer.selection?.text == "world")
     }
 
     // MARK: [15][16] The voice key's release stops the recorder, whose signals are unblocked

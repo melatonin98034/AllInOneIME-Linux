@@ -415,11 +415,11 @@ recorded) and, at the pass's end, the rebuilt package awaiting a fresh clean-sta
 (since run and passed, round 13). Each ◐ names its reason in
 the gaps above.
 
-**Settings — 55 spots: ✓ 34 · ◐ 19 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
+**Settings — 55 spots: ✓ 33 · ◐ 20 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
 characters, layout, output-language, fuzzy, removed-candidate, English-word, AWS-profile and
 Rime-folder spots gained their window controls + CLI/dump fields, desktop-verified round 14;
 interfaceLanguage ✓ within the owner-confirmed Chinese/English scope, 2026-12-10, gap 4)
-- Common (9): inputLanguages ✓ · pinyinScheme ✓ · chineseCharacters ✓ · switchKey ◐ ·
+- Common (9): inputLanguages ✓ · pinyinScheme ◐ (round 18: runtime scheme switch did not take effect until IBus restart, despite “takes effect without restarting”) · chineseCharacters ✓ · switchKey ◐ ·
   candidateLayout ✓ · magicKey ✓ · outputLanguages ✓ · clipboardHistory ◐ (no targets tool → not recorded, gap 6) · autocomplete ✓
 - Input & keys (7): fuzzyPinyin ✓ · personalDictionaries ✓ · removedCandidates ✓ ·
   textReplacements eco · englishWords ✓ · codingLanguage ◐ · actionKey ◐ (presets in the window;
@@ -441,23 +441,21 @@ interfaceLanguage ✓ within the owner-confirmed Chinese/English scope, 2026-12-
   extensionSources ✓
 - About (3): updates ◐ · troubleshoot ◐ · reportIssue ◐
 
-**Commands — 19: ✓ 7 · ◐ 11 · eco 1 · ✗ 0**
+**Commands — 19: ✓ 5 · ◐ 13 · eco 1 · ✗ 0**
 - Built in (14): improve ◐ · translate ◐ (the AI pipeline's ◐ below: cloud endpoint unverified, gap 1) · question ◐ (CLI answers unverified signed-in, gap 2) ·
   agent ◐ (background/hand-off gated on sign-in, gap 9) · open ◐ (content index bounded, gap 7) ·
-  reply ◐ · note ◐ (Notion target resolvable in the window since round 14; a real token unverified, gap 8) · reminder ✓ (the due notification carries the reminder's own text over D-Bus, round 14) · js ✓ · tasks ◐ · settings ✓ · imessage eco · reportIssue ◐ · stats ✓
-- Plus (5): edit ✓ · custom ✓ · plugin ◐ · script ◐ · snippet ✓
+  reply ◐ · note ◐ (Notion target resolvable in the window since round 14; a real token unverified, gap 8) · reminder ◐ (timed Chinese reminder stored with correct due round 19; notification bubble unproved, no server in VM) · js ✓ (round 19: `--run-js` dispatched to QuickJS, 6*7+1→43 live) · tasks ◐ · settings ✓ (round 19: spawn cwd fixed, opens live) · imessage eco · reportIssue ◐ · stats ✓ (round 19: opens This Week page live)
+- Plus (5): edit ◐ (round 18: `@edit` is not offered as a command; it filtered to Open Mousepad/Translate/Improve/Ask AI) · custom ✓ · plugin ◐ · script ◐ · snippet ✓
 
-**Input behaviour — 40: ✓ 24 · ◐ 16 · eco 0 · ✗ 0**
+**Input behaviour — 40: ✓ 22 · ◐ 18 · eco 0 · ✗ 0**
 - ✓: full pinyin · shuangpin · the English word engine · candidate paging (index proof below) ·
   number selection · candidate deletion by right-click · candidate deletion by ⌃⌦ · deleted
-  candidates persisting · word learning · the fuzzy-pinyin patch · the simplified/traditional patch (國家 typed round 14) · notices (the reminder's/agent's own words over D-Bus, round 14) · the schema list following the
-  config · background deployment · drafts kept across focus · the Magic Key list and its filtering ·
-  per-command panels · the clipboard panel for texts · on-device recognition (file-source
-  verified, gap 5) · session timers · copy/open outputs · English word learning · the
-  password-field rule (unknown content type unread — safe-side semantics owner-confirmed
-  2026-12-10, gap 3) · Quick （速成； ✓ on the condition its data is present — it ships in
+  candidates persisting · word learning · the fuzzy-pinyin patch · the simplified/traditional patch (國家 typed round 14) · notices (the reminder's/agent's own words over D-Bus, round 14) · drafts kept across focus · the Magic Key list and its filtering ·
+  per-command panels · on-device recognition (file-source
+  verified, gap 5) · session timers · copy/open outputs · the clipboard panel for texts (round 19: records, opens, picks, commits live) · English word learning · the
+  password-field rule (password/PIN/private unread; round 19 widened rule 1: untyped field whose client volunteers surrounding text may have selection read — pending owner confirmation, gap 3) · Quick （速成； ✓ on the condition its data is present — it ships in
   the package's shared rime folder, gap 13; a pack-only install without the staged data has no Quick)
-- ◐: Zhuyin · Wubi · learned-word sync (manual only) · the
+- ◐: the schema list following the config (round 18: Full→Xiaohe and Quick→Full needed IBus restart) · background deployment (round 18: letters held during deployment were lost on Space) · Zhuyin · Wubi · learned-word sync (manual only) · the
   shape-code patch · hands-free voice · the status menu (the IBus panel's, not our own) · the
   panel's input line (an IBus preedit) · composition over the XIM bridge (GTK XIM clients compose
   and commit; native Xt/Xlib XIM clients still receive Latin only — IBus's bridge, not the shell) ·
@@ -477,11 +475,10 @@ the rows last shown — on both sides; the table's page size (10) only pages the
 renumbers a row, so a click on a later page picks the row it shows. (Mouse paging through a real
 GNOME panel remains in the unverified scope at the top.)
 
-**Platform services — 26: ✓ 11 · ◐ 13 · eco 1 · ✗ 1**
-- ✓: `@open`'s app index · `@open`'s file-name index · `@open`'s history · the clipboard history
-  store (the store; recording is ◐ where no targets tool exists, gap 6) · notes to a Markdown folder · the reminder store · reminder firing (the due text over D-Bus, fake-server verified round 14) · terminal launching ·
+**Platform services — 26: ✓ 10 · ◐ 14 · eco 1 · ✗ 1**
+- ✓: the clipboard history store (round 19) · the reminder store (round 19) · `@open`'s app index · `@open`'s file-name index · `@open`'s history · notes to a Markdown folder · terminal launching ·
   program-installed answers · the Week stats store · the autocomplete store
-- ◐: the Secret Service key store (no keyring → saves fail; rollback untested by fault injection,
+- ◐: reminder firing (round 19: watcher fired and stamped; notification bubble unproved, no server in VM) · the Secret Service key store (no keyring → saves fail; rollback untested by fault injection,
   gap 1) · the AI provider pipeline (stub round 4; a real local model round 12; a cloud endpoint
   unverified, gap 1) · Claude sessions (fake round 5; real binary to its sign-in demand round 12,
   gap 2) · Codex sessions (likewise) · Kiro sessions (likewise) · Antigravity sessions (file-based
@@ -506,8 +503,8 @@ GNOME panel remains in the unverified scope at the top.)
 - ◐: an updater (check verified; installs arrive as packages, gap 13)
 - eco: the permission Doctor
 
-**Total — 148 items: ✓ 82 aligned · ◐ 60 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
-(34 + 7 + 24 + 11 + 6 = 82; 19 + 11 + 16 + 13 + 1 = 60; 82 + 60 + 5 + 1 = 148. Round 13 moved
+**Total — 148 items: ✓ 76 aligned · ◐ 66 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
+(33 + 5 + 22 + 10 + 6 = 76; 20 + 13 + 18 + 14 + 1 = 66; Round 19 fixed the 7 round-18 blockers and moved 6 back to ✓ (js, settings, stats, clipboard panel, clipboard history store, reminder store): 70 + 6 = 76, 72 − 6 = 66. pinyinScheme stays ◐ (runtime switching still needs IBus restart), reminder firing stays ◐ (bubble unproved). 70 + 72 + 5 + 1 = 148. Round 18's real-user desktop test moved 12 items from ✓ to ◐: pinyinScheme; reminder, js, settings, stats, edit; schema-list following config, background deployment, clipboard panel for texts; clipboard history store, reminder store, reminder firing. See ACCEPTANCE.md round 18. Round 13 moved
 the `.deb`, the uninstall path and the clean-state acceptance from ◐ to ✓ (64 + 3 = 67);
 round 14 moved 13 more (the settings controls above, reminder + its firing + notices on the
 D-Bus notification path, and the simplified/traditional patch): 67 + 13 = 80, 75 − 13 = 62.
@@ -529,7 +526,7 @@ zh-pinyin 1.0.0 pack contains no Quick data (Core's comments put it in 1.1.0, un
 data is staged from the same upstreams the pack is built from — and now also ships in the `.deb`'s
 shared rime folder — the installed pack winning where it has the file.
 
-**Tests.** The Linux package's suite is the count `swift test` reports on this tree (256 tests at round 15's end (the PR #1 review-fix pass), 227 at round 14's end, 188 at
+**Tests.** The Linux package's suite is the count `swift test` reports on this tree (286 tests at round 19's end, 256 tests at round 15's end (the PR #1 review-fix pass), 227 at round 14's end, 188 at
 the review-fix pass's end: the 151 the first four batches left, plus the later batches'
 regressions; the old 65/65 and 82 figures in acceptance rounds are those rounds' counts, not
 today's). File-size debt (AGENTS.md rule 8, 400 lines of code): `SessionBridge.swift` (one state

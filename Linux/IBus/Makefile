@@ -13,7 +13,11 @@
 # plugins linked into librime.so itself — there are no separate plugin files to ship) and found through
 # pkg-config (`rime`). Its data is rime-ice's (the root Makefile pins the release: tag 2026.06.30 and its
 # SHA-256), plus Quick's staged data (rime-quick's schema/dictionaries, rime-cangjie's base dictionary and
-# rime-essay's essay.txt — the files the published zh-pinyin pack 1.0.0 lacks). The data folders default to
+# rime-essay's essay.txt — the files the published zh-pinyin pack 1.0.0 lacks), Zhuyin's (rime-bopomofo's
+# schema and spelling rules, rime-terra-pinyin's dictionary, rime-stroke's reverse lookup — the files the
+# Mac app carries, `PinyinScheme.zhuyinData`, at the root Makefile's pinned commits) and Wubi 86's
+# (rime-wubi's schema and dictionary, `PinyinScheme.wubiData`, likewise). Without those last two the
+# settings offer schemes that cannot type, which is how they shipped once (round 18). The data folders default to
 # the acceptance machine's ~/workspace/rime-build/<name> and are each overridable; install copies them to
 # /usr/share/allinoneime/rime, where the engine reads them (`LinuxPaths.rimeSharedDir`).
 #
@@ -64,6 +68,10 @@ RIME_ICE_DIR   ?= $(RIME_BUILD_DIR)/rime-ice
 RIME_QUICK_DIR ?= $(RIME_BUILD_DIR)/rime-quick
 RIME_CANGJIE_DIR ?= $(RIME_BUILD_DIR)/rime-cangjie
 RIME_ESSAY_DIR ?= $(RIME_BUILD_DIR)/rime-essay
+RIME_BOPOMOFO_DIR ?= $(RIME_BUILD_DIR)/rime-bopomofo
+RIME_TERRA_PINYIN_DIR ?= $(RIME_BUILD_DIR)/rime-terra-pinyin
+RIME_STROKE_DIR ?= $(RIME_BUILD_DIR)/rime-stroke
+RIME_WUBI_DIR ?= $(RIME_BUILD_DIR)/rime-wubi
 REQUIRE_RIME_DATA ?= 1
 # The voice assets (whisper.cpp's binary and the small model the shell's recognizer runs): installed
 # under $(VOICE_PREFIX)/share/allinoneime/voice, where the shell looks for them
@@ -152,6 +160,10 @@ install: $(if $(SUDO_INSTALL),built,all)
 	         "$(RIME_QUICK_DIR)/quick5.supplement.dict.yaml" \
 	         "$(RIME_CANGJIE_DIR)/cangjie5.base.dict.yaml" \
 	         "$(RIME_ESSAY_DIR)/essay.txt" \
+	         "$(RIME_BOPOMOFO_DIR)/bopomofo.schema.yaml" "$(RIME_BOPOMOFO_DIR)/zhuyin.yaml" \
+	         "$(RIME_TERRA_PINYIN_DIR)/terra_pinyin.dict.yaml" \
+	         "$(RIME_STROKE_DIR)/stroke.schema.yaml" "$(RIME_STROKE_DIR)/stroke.dict.yaml" \
+	         "$(RIME_WUBI_DIR)/wubi86.schema.yaml" "$(RIME_WUBI_DIR)/wubi86.dict.yaml" \
 	         "../../Resources/rime/default.custom.yaml" \
 	         "../../Resources/rime/lua/allinoneime_removed.lua"; do \
 		[ -e "$$f" ] || missing="$$missing $$f"; \
@@ -159,14 +171,15 @@ install: $(if $(SUDO_INSTALL),built,all)
 	if [ -n "$$missing" ]; then \
 		if [ "$(REQUIRE_RIME_DATA)" = 1 ]; then \
 			echo "error: rime data missing:$$missing" >&2; \
-			echo "point RIME_ICE_DIR/RIME_QUICK_DIR/RIME_CANGJIE_DIR/RIME_ESSAY_DIR at the unpacked data" >&2; \
+			echo "point RIME_ICE_DIR/RIME_QUICK_DIR/RIME_CANGJIE_DIR/RIME_ESSAY_DIR/RIME_BOPOMOFO_DIR/" >&2; \
+			echo "RIME_TERRA_PINYIN_DIR/RIME_STROKE_DIR/RIME_WUBI_DIR at the unpacked data" >&2; \
 			echo "(defaults under RIME_BUILD_DIR=$(RIME_BUILD_DIR)), or set REQUIRE_RIME_DATA=0 for a" >&2; \
 			echo "data-less development install — level one will have no schemas." >&2; \
 			exit 1; \
 		fi; \
 		echo "note: REQUIRE_RIME_DATA=0 and rime data missing:$$missing — installing without level-one data"; \
 	else \
-		echo "installing rime-ice data from $(RIME_ICE_DIR) plus Quick's staged data"; \
+		echo "installing rime-ice data from $(RIME_ICE_DIR) plus Quick's, Zhuyin's and Wubi's staged data"; \
 		if [ -n "$$(find "$(RIME_ICE_DIR)" -type l -print -quit)" ]; then \
 			echo "error: $(RIME_ICE_DIR) contains symlinks; refusing to copy data that points outside itself" >&2; \
 			exit 1; \
@@ -178,6 +191,13 @@ install: $(if $(SUDO_INSTALL),built,all)
 		install -m 644 "$(RIME_QUICK_DIR)/quick5.supplement.dict.yaml" "$$rime_dest/quick5.supplement.dict.yaml"; \
 		install -m 644 "$(RIME_CANGJIE_DIR)/cangjie5.base.dict.yaml" "$$rime_dest/cangjie5.base.dict.yaml"; \
 		install -m 644 "$(RIME_ESSAY_DIR)/essay.txt" "$$rime_dest/essay.txt"; \
+		install -m 644 "$(RIME_BOPOMOFO_DIR)/bopomofo.schema.yaml" "$$rime_dest/bopomofo.schema.yaml"; \
+		install -m 644 "$(RIME_BOPOMOFO_DIR)/zhuyin.yaml" "$$rime_dest/zhuyin.yaml"; \
+		install -m 644 "$(RIME_TERRA_PINYIN_DIR)/terra_pinyin.dict.yaml" "$$rime_dest/terra_pinyin.dict.yaml"; \
+		install -m 644 "$(RIME_STROKE_DIR)/stroke.schema.yaml" "$$rime_dest/stroke.schema.yaml"; \
+		install -m 644 "$(RIME_STROKE_DIR)/stroke.dict.yaml" "$$rime_dest/stroke.dict.yaml"; \
+		install -m 644 "$(RIME_WUBI_DIR)/wubi86.schema.yaml" "$$rime_dest/wubi86.schema.yaml"; \
+		install -m 644 "$(RIME_WUBI_DIR)/wubi86.dict.yaml" "$$rime_dest/wubi86.dict.yaml"; \
 		install -Dm644 ../../Resources/rime/lua/allinoneime_removed.lua "$$rime_dest/lua/allinoneime_removed.lua"; \
 		install -Dm644 ../../Resources/rime/default.custom.yaml "$$rime_dest/default.custom.yaml"; \
 		chmod -R u=rwX,go=rX "$$rime_dest"; \

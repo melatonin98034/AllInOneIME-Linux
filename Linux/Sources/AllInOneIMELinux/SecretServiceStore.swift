@@ -45,6 +45,28 @@ enum SecretService {
     /// The code every failure here reports; the calling thread's last error holds its words.
     private static let failureCode: Int32 = -2
     private static let lastErrorKey = "allinoneime.secretService.lastError"
+    /// Accounts whose latest read found the item there but the keyring
+    /// locked. The core's `read` closure can only answer nil, so without
+    /// this a locked key reads exactly like no key and the panel says
+    /// "add one in the settings" about a key that is saved. The panel
+    /// line asks here (`LinuxPanelLine`) and says locked instead.
+    /// Cleared by a successful read/write/delete or a missing item:
+    /// only the latest word stands.
+    private static let lockedAccounts = LockedBox<Set<String>>([])
+
+    static func lockedProviders() -> Set<Provider> {
+        lockedAccounts.withLock { accounts in
+            Set(accounts.compactMap(Provider.init(rawValue:)))
+        }
+    }
+
+    private static func markLocked(_ account: String) {
+        lockedAccounts.withLock { $0.insert(account) }
+    }
+
+    private static func clearLocked(_ account: String) {
+        lockedAccounts.withLock { $0.remove(account) }
+    }
 
     static func message(for code: Int32) -> String? {
         guard code == failureCode else { return nil }
@@ -112,17 +134,26 @@ enum SecretService {
     }
 
     /// `read` with the reason kept, as `attributesResult` keeps it.
-    private static func readResult(_ account: String) -> (secret: String?, missing: Bool) {
+    /// Status 2 is the C layer's "there, but locked": remembered in
+    /// `lockedAccounts` so the panel can say so instead of "no key".
+    private static func readResult(_ account: String)
+        -> (secret: String?, missing: Bool, locked: Bool) {
         var secret: UnsafeMutablePointer<CChar>?
         var error: UnsafeMutablePointer<CChar>?
         let status = aioime_secret_read(APIKeys.service, account, &secret, &error)
         guard status == 0, let secret else {
             note(error)
-            return (nil, status == 1)
+            if status == 2 {
+                markLocked(account)
+            } else {
+                clearLocked(account)
+            }
+            return (nil, status == 1, status == 2)
         }
         note(nil)
+        clearLocked(account)
         defer { aioime_secret_string_free(secret) }
-        return (String(cString: secret), false)
+        return (String(cString: secret), false, false)
     }
 
     // MARK: Changes
@@ -139,6 +170,11 @@ enum SecretService {
             }
         }
         note(status == 0 ? nil : error)
+        if status == 0 {
+            clearLocked(account)
+        } else if status == 2 {
+            markLocked(account)
+        }
         return status == 0 ? .ok : .failed(failureCode)
     }
 
@@ -164,8 +200,11 @@ enum SecretService {
         switch aioime_secret_clear(APIKeys.service, account, &error) {
         case 0:
             note(nil)
+            clearLocked(account)
             return .ok
-        case 1: return .notFound
+        case 1:
+            clearLocked(account)
+            return .notFound
         default:
             note(error)
             return .failed(failureCode)

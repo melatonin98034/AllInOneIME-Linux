@@ -1733,3 +1733,282 @@ positions already on PR #1, not by the comments' original suggestions where thos
 - Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: these were bug fixes inside items whose
   ◐ reasons (cloud endpoint, microphone, Wayland, XIM) still stand; no item was promoted
   without evidence. Nothing in Core or the macOS shell was touched.
+
+## Round 16 — install-test fixes (10 problems from the packaged install test)
+
+The owner had the packaged build (round 15's .deb) installed and hunted for problems; ten were
+found and all ten fixed here, each re-verified on the rebuilt package by its original
+reproduction. Nothing in Core or the macOS shell was touched; the fixes are the Linux shell
+(`LinuxInstallFixes.swift`, bridge hooks, no-prompt secret access) and the settings window.
+
+- **Tests**: `swift test` **271/271** (256 baseline + 15 new in
+  `InstallTestFixesEngineTests`); settings Python suite **34/34** (16 + 18 new).
+- **Main .deb rebuilt** (69,451,836 bytes; check-package ok) and clean-installed on a fresh VM
+  (no package, no config, no voice package, Xvfb + openbox + IBus 1.5.29 + mousepad):
+  1. Fresh `@improve` (hosted default, no key): panel shows "⚠︎ No API key for the Claude API:
+     add one in the settings · Space / Enter retry · 0 original · Esc back" — the reason, not
+     silence. Settings AI page marks hosted unavailable and says what to pick.
+  2. `config.json` corrupted: the field shows "The config file couldn't be read
+     (/root/.config/allinoneime/config.json); default settings are in use until it's fixed or
+     removed"; Settings opens with the error banner (path, CLI error, remedy, Try again) over
+     greyed fields. Restoring the file recovers typing (`nihao` → 你好).
+  3. Voice on, no voice package, hold right Ctrl: "Dictation unavailable: the voice package
+     (allinoneime-voice) isn't installed".
+  4. Clean HOME, secret service up, no default keyring, first typing: no keyring-creation
+     dialog, no keystrokes stolen. (Opening Settings/first-run still asks to create the
+     keyring — that is the user-initiated key-storage path, unchanged.)
+  5. Characters switched taiwan/simplified while the field keeps focus: the change reaches
+     the same field — first keys during the redeploy show the loading notice, then `guojia`
+     gives 國家 (taiwan) and 国家 (simplified) in that same field, no new tab/refocus.
+  6. `scheme wubi86`: fresh focus shows "Wubi 86 data isn't installed, so full pinyin is used
+     for now (pick another typing method in Settings)"; Settings annotates wubi86/bopomofo
+     unavailable and refuses a new pick.
+  7. Cold deployment, first typing `shi`: "Loading the dictionaries, one moment", letters held
+     (field empty), never committed as English.
+  8. `@note hello16`: "Saved to "notes"", file in `~/.local/share/allinoneime/notes/`;
+     Settings shows the default as "Notes folder (local Markdown)".
+  9. Settings switches at natural width (50 px in the Gtk smoke test), no blue bars.
+  10. Clipboard history first showing: "Kept on this device only; turn it off in Settings →
+      General → Clipboard history".
+- **Not verified here**: a real microphone, a real cloud provider/CLI sign-in (no key; the
+  no-key failure path is what was verified), Wayland/GNOME on a real compositor — the same
+  external gates as before.
+- Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: bug fixes inside items whose ◐ reasons
+  still stand; no item promoted without evidence.
+
+## Round 17 — install-test regression tails (6 problems from the round-16 review)
+
+The owner approved fixing all six tails the read-only regression review of
+round 16 found. Nothing in Core or the macOS shell was touched; PR #1 stays
+draft and unmerged.
+
+- **Tests**: `swift test` **278/278** in 32 suites (271 baseline + 7 net new:
+  locked-keyring panel wording, right-Ctrl tap/shortcut silence, and five
+  deployment-hold cases — English app, field switched to English, timeout
+  escape on the next key, timeout escape on the timer, held letters composing
+  when deployment lands). Settings Python suite **38/38** (34 baseline + 4:
+  engine-available Wubi/Zhuyin can be picked and saved, and the Notes folder
+  edit survives saving under the default, Notion, and an unavailable
+  destination). One full Swift run first reported the pre-existing recorder
+  signal-mask test failing under parallel load; it passed in isolation and
+  the full suite then passed whole twice — recorded, not hidden.
+- **Package**: rebuilt `allinoneime_0.7.7_amd64.deb`, **69,462,416 bytes**,
+  SHA-256 `e9f0af8a333a600ac208808746cc844e4cbfd1248d63efa8dfbb0c78e0e20ed6`,
+  `check-package` ok on the staged tree and the built package. Clean-installed
+  on this VM (no package present at the start), then reinstalled after the
+  timeout change below, and finally purge/reinstall-verified. The desktop
+  evidence below is Xvfb + openbox + IBus + mousepad with an isolated HOME/XDG
+  tree and a throwaway keyring; the user's keyrings were not touched.
+
+1. **Locked keyring no longer misreported as no key.** The C secret layer now
+   returns a distinct locked status (2) for a saved item in a locked
+   collection, on both the read path and the no-prompt write path; the Swift
+   store remembers which providers are locked, and the panel line rewrites
+   only that provider's missing-key wording. Desktop: fake OpenAI key saved,
+   login collection locked over D-Bus (`locked=True`, `key status` still
+   truthfully "set"), engine restarted, `@improve` panel shows "⚠︎ The keyring
+   is locked, so the OpenAI-compatible API API key can't be read: unlock the
+   keyring in Settings or your keyring app, then retry" (`round17-14`), and no
+   request reached the stub. Unit test covers English, Chinese, and another
+   provider's genuinely missing key staying unrewritten.
+2. **Deployment hold follows the field's actual language and always
+   escapes.** Held letters are kept per field, replayed into the composition
+   when deployment lands, editable with Backspace/Escape meanwhile, and
+   escape as typed at a 60-second timeout (timer or next key), after which
+   letters pass through until deployment lands. Whether to hold at all is
+   decided by the field's recorded input on a redeploy, or Core's
+   `startingInput` (learned/profile/default) on a cold field — not merely a
+   Chinese default. The timeout started at 20 s; the first packaged Quick
+   cold start on this VM took ~32 s to deploy and the held `ab` escaped as
+   English mid-deployment, so it was raised to 60 s and the package rebuilt.
+   Final package: Quick cold start (`scheme quick5`, fresh Rime folder, `ab`
+   typed at once) shows "Loading the dictionaries, one moment" with the field
+   empty (`round17-15`), deployment lands ~31 s later, and Space replays the
+   held letters and commits 明 — clipboard readback 明 (`round17-18`).
+   Full-pinyin cold `nihao` likewise held, then 你好 committed after
+   deployment (clipboard readback 你好）. English-app, switched-to-English,
+   stall-escape, and compose-on-landing cases are unit-tested above.
+3. **Voice-unavailable notice behaves.** It now appears only after right
+   Ctrl is held alone for the dictation arm delay (0.45 s), is cancelled by a
+   tap, another modifier, or any joining key, and dismisses itself after
+   4 s, restoring whatever the auxiliary line held. Desktop with voice on and
+   no voice package: tap shows nothing (`round17-05`), hold shows "Dictation
+   unavailable: the voice package (allinoneime-voice) isn't installed"
+   (`round17-06`), and five seconds later the line is gone (`round17-07`).
+4. **Wubi/Zhuyin availability follows the engine.** The settings dump now
+   carries each scheme's `available` from `LinuxSchemeData.missingFiles`
+   (the engine's own shared/user-folder answer); Settings blocks only what
+   the dump says is unavailable, keeping the old hard-coded pair solely as a
+   fallback for dumps that don't say. Desktop: dump first reports
+   `bopomofo=False, wubi86=False`; with the schemes' data files present in
+   the user Rime folder the same dump reports both `True`; removing them
+   restores `False`. (Placeholder files prove the availability wiring, not
+   Wubi/Zhuyin typing — real data still isn't in the package.) The Python
+   suite proves an engine-available scheme can be picked and saved.
+5. **`@note` folder edits survive saving.** Saving the Notes page with an
+   edited folder now stores it: under Notion it saves `notes-folder` then
+   re-asserts `notes-destination notion` (the folder command alone would
+   switch the destination), and under the default/unavailable destination
+   the edit is taken as choosing the folder, as the Mac does. Verified by
+   the Python suite and by running the exact CLI sequence the window sends:
+   dump goes from `{destination: notion, folder: ""}` to
+   `{destination: notion, folder: /tmp/aioime-round17/notes-edited}`.
+6. **libsecret leak fixed.** `secret_service_get_collections` is
+   transfer-full; `default_collection_ready` now frees the list with
+   `g_list_free_full(collections, g_object_unref)` instead of leaking every
+   collection object. This is verified by the API's ownership contract and
+   code inspection; no valgrind/ASan run was available on this VM, so no
+   runtime leak measurement is claimed.
+
+- **`@improve` end to end** (stub, as before — a real cloud provider remains
+  unverified without the owner's key): stub log `model: stub-1`,
+  `stream: true`, `authorization_present: true`, 14 messages; first version
+  commits, clipboard readback 今天天气晴朗，正是出门走走的好时候。
+  character-for-character (`round17-11/12`).
+- **Uninstall residue**: `dpkg -r` removes 133/146 listed paths; the 13
+  remaining are 12 shared directories plus the reminders conffile;
+  `dpkg -P` removes the conffile; the final package was then reinstalled
+  clean and reports `install ok installed`.
+- **Not verified here**: a real microphone, a real cloud provider/CLI
+  sign-in, real Wubi/Zhuyin data typing, Wayland/GNOME on a real compositor,
+  and a runtime leak measurement — the same external gates as before, plus
+  the placeholder-data limit stated in item 4.
+- Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: bug fixes inside items
+  whose ◐ reasons still stand; no item promoted without evidence.
+
+## Round 18 — real-user usability test (no code changes)
+
+Owner's ask: prove an ordinary user can install it and use everything, not
+just pass the test suite. Method: fresh ordinary user `tester` (and `tester2`
+for Quick cold start), Xvfb + Openbox + IBus + Mousepad, main + voice `.deb`
+installed, every input method and `@` command walked live, all seven settings
+pages opened, uninstall/reinstall. Evidence: `round18-work/` (139 numbered
+logs) and `round18-work/shots/` (238 screenshots). No product code was
+changed, nothing committed or pushed, PR #1 stays draft.
+
+Environment limits, stated plainly: the VM container sets `NoNewPrivs=1`, so
+the documented `sudo` route could not run here (sudo refuses); packages were
+installed root-equivalent with `dpkg -i`. A system replay had restored apt
+dependencies, so this is not a bare-OS dependency-resolution proof. Only
+C/POSIX locales exist, there is no PAM desktop login, no systemd user
+manager, and no notification server or real microphone. Screenshots
+`round18-50`–`63` and some around `106`/`108` are stale X-root harness
+artifacts and were not used as product evidence.
+
+### What passed live
+
+- Install: both packages `install ok installed`; post-install message and
+  binaries present. Uninstall removed binaries/share/doc, kept user
+  config/notes; reinstall clean (`139-uninstall-reinstall.log`).
+- Full pinyin: 你好 / 我们去学校 / 今天天气不错.
+- Xiaohe double pinyin, real typing after IBus restart: `nihc`→你好,
+  `womf`→我们, `vsgo`→中国, `ulpb`→双拼, `xtxn`→学校.
+- Quick runtime: `ab`→明, `fd`→米, `yf`→談. Quick cold start (fresh
+  `tester2`, scheme preset to `quick5`): held `ab` during deployment,
+  committed 明, then 米/谈 (clipboard 明米谈）.
+- `@improve`/`@question`/`@translate`/`@reply` through the local stub;
+  `@improve`/`@question` through real Ollama Qwen2.5-0.5B (25.4s / 3.8s,
+  pipeline proved, small-model output quality not judged).
+- `@note` created a real Markdown file. `@open` found Mousepad and, after
+  indexing caught up, `round18-needle.txt`. Custom snippet command
+  `@hello` created in Settings and inserted its text. Magic Key `@`→`#`
+  worked (`#improve` offered, `@` hinted “type # first”), then restored.
+  Interface language English↔简体中文 relabelled the whole window.
+- Ghost text: grey continuation shown, Tab committed it. Type-out: result
+  committed in full. Voice file feed: packaged whisper-cli transcribed the
+  Chinese sample. Week page showed real counts. About → Check for updates:
+  “0.7.7 is the newest version”. `@agent` with a custom `echo` command
+  reported “Opened echo in a terminal”. Codex backend: session did not
+  respond signed-out, panel fell back to the AI provider after 30.6s and
+  said so. `@tasks` reached the clear “claude command isn't installed” gate.
+
+### Failures, by severity
+
+**装上不能用 (blocks full use)**
+1. Fresh English/C-locale user: `nihao` typed literally, no candidates, even
+   after waiting; first-run/README never say to enable Chinese in
+   Settings → General. Only after checking Chinese + Start input = Chinese
+   did pinyin work.
+2. Zhuyin and Wubi 86 cannot type: data is absent from the package
+   (`available:false`, no wubi/bopomofo/zhuyin files under
+   `/usr/share/allinoneime`). Settings refusal wiring works; README wording
+   implying they type is wrong. Missing data, not missing wiring.
+3. `@js` does not evaluate (`6*7+1`, `Math.max(6,7)` stayed literal); no JS
+   runtime in package Depends, no useful panel error.
+4. `@settings` fails: “The settings window couldn't be opened”, whether
+   Settings was already open or closed; manual launch works. Stats open
+   hits the same failure; stats Ctrl+C produced no image.
+5. Timed Chinese reminder （明天三点提醒我喝水） parsed to 明天提醒我喝水 but
+   was never stored: `reminders.json` kept only the earlier no-time entry,
+   no timer artifact found. Notification firing therefore unproved.
+6. Clipboard history: Ctrl+V said “No text on the clipboard to use” with
+   text and with PNG on the clipboard; history panel never opened, copies
+   not recorded/pasteable in this desktop test.
+7. Selection `@improve`: selecting 今天天气不错 and invoking `@improve`
+   prefilled the input, but Return did not send (no stub request); second
+   Return only hinted “Type something after the command”.
+
+**难用但能用**
+8. Runtime scheme switching lies: Full→Xiaohe and Quick→Full saved with
+   “takes effect without restarting” but typed literally until
+   `ibus restart`. Quick→Full also left Hong Kong traditional characters
+   until Characters was explicitly reset to Simplified.
+9. Letters held during dictionary deployment are lost if Space is pressed
+   (seen on Xiaohe and Quick switches).
+10. Per-field language can strand the user in English with no visible
+    indicator or discoverable toggle; Shift/Caps/Ctrl+Space/Super+Space/
+    Alt+Space did not restore Chinese, IBus restart did.
+11. `@agent`/`@edit` are not in the Magic Key list; typing them filters to
+    Translate/Improve/Ask AI (agent) or Open Mousepad/… (edit). `@agent`
+    only runs by picking its filtered row.
+12. Personal dictionary entry 紫葡萄鲸 saved and listed, but after redeploy
+    + restart + wait, `ziputaojing` still offered 葡萄井 first; the entry
+    never became the candidate.
+13. English reminder text in a Chinese field lost spaces
+    (`in1 minutedrinkwater`, stored with no due time). Custom-command name
+    typed in a Chinese field garbled; digit names rejected only at save.
+14. First-run keyring probe failed after creating a keyring in this
+    no-PAM harness (partly environmental; manual unlock then worked).
+
+**小毛病**
+15. Failed `@settings` attempts still count in Week stats. Settings window
+    close was not verified in the harness (had to kill it). `@open` missed
+    a fresh Documents file until indexing caught up.
+
+### PARITY corrections
+
+12 items moved ✓→◐, ledger now **✓70 · ◐72 · eco 5 · ✗1**:
+pinyinScheme; reminder, js, settings, stats, edit; schema list following
+config, background deployment, clipboard panel for texts; clipboard history
+store, reminder store, reminder firing.
+
+### Conclusion
+
+An ordinary user cannot yet install this and use it fully: core pinyin,
+double pinyin, Quick, and the main AI commands work, but first-run Chinese
+enablement, Zhuyin/Wubi data, `@js`, `@settings`, timed reminders,
+clipboard history, and selection-`@improve` are broken or missing in the
+packaged build.
+
+## Round 19 — the 7 round-18 blockers fixed and retested
+
+Owner approved fixing all 7 items. Evidence: `round19-work-a/` (items 1, 2, 4)
+and `round19-work-b/` (items 3, 5, 6, 7).
+
+1. Fresh user Chinese: Linux fresh config defaults zh+en, start zh (saved
+   configs respected). Fresh HOME, C locale, packaged: `nihao` → 你好.
+2. Zhuyin/Wubi data ships in the .deb (pinned, SHA-256 checked,
+   check-package asserts); cold-start scheme patch before first deployment.
+   Live: bopomofo `su3cl3` → 你好； wubi86 `wq`+`vb` → 你好 incl. cold restart.
+3. `@js`: `--run-js` dispatched before IBus starts. `6*7+1` → 43 live.
+4. `@settings`/`@stats`: spawn cwd fixed. Both open live.
+5. Timed reminder: LinuxDateDetector parses 明天三点； stored due next day
+   15:00; watcher fired/stamped. Bubble + systemd path unproved in VM.
+6. Clipboard history: spawn cwd + fd leak fixed; record/open/pick/commit
+   live; PNG records. GNOME Wayland trade-off unmeasured.
+7. Selection `@improve`: untyped field volunteering surrounding text may
+   have selection read (password/PIN/private still unread) — rule 1 widening,
+   pending owner confirmation. Live via stub, selection replaced.
+
+Tests Swift 286/286, Python 38/38. Ledger 70/72 → 76/66.
+Unverified: microphone, cloud/CLI sign-in, GNOME/Wayland, bubble.
