@@ -357,7 +357,8 @@ def install_gtk_stub():
                                  idle_add=lambda fn: fn())
     gdk = types.SimpleNamespace(
         KEY_q=0x71, KEY_Q=0x51, KEY_w=0x77, KEY_W=0x57,
-        ModifierType=types.SimpleNamespace(CONTROL_MASK=4, SHIFT_MASK=1))
+        ModifierType=types.SimpleNamespace(CONTROL_MASK=4, SHIFT_MASK=1,
+                                           MOD1_MASK=8, SUPER_MASK=1 << 26))
     repository.Gtk = gtk
     repository.GLib = glib
     repository.Gdk = gdk
@@ -1106,6 +1107,27 @@ class SettingsCloseTest(unittest.TestCase):
         self.press_ctrl_w(field)
         self.assertEqual(field.get_text(), "hello world")
 
+    def test_ctrl_alt_w_and_q_are_not_the_windows_keys(self):
+        # Ctrl+Alt+W is not Ctrl+W (a desktop or app shortcut of its
+        # own): it must not delete a word, and Ctrl+Alt+Q must not
+        # quit the window either. Plain Ctrl+W/Q still answer.
+        field = self.entry("hello world")
+        window = self.window()
+        window._focus = field
+        alt_ctrl = (settings.Gdk.ModifierType.CONTROL_MASK
+                    | settings.Gdk.ModifierType.MOD1_MASK)
+        for keyval in (settings.Gdk.KEY_w, settings.Gdk.KEY_q):
+            event = types.SimpleNamespace(keyval=keyval, state=alt_ctrl)
+            self.assertFalse(window.on_key_press(window, event))
+        self.assertEqual(field.get_text(), "hello world")
+        self.assertFalse(settings.is_delete_word_key(
+            settings.Gdk.KEY_w, alt_ctrl))
+        self.assertFalse(settings.is_quit_key(settings.Gdk.KEY_q, alt_ctrl))
+        self.assertTrue(settings.is_delete_word_key(
+            settings.Gdk.KEY_w, settings.Gdk.ModifierType.CONTROL_MASK))
+        self.assertTrue(settings.is_quit_key(
+            settings.Gdk.KEY_q, settings.Gdk.ModifierType.CONTROL_MASK))
+
 
 class FirstRunKeyringProbeTest(unittest.TestCase):
     """Round 18 item 14: a just-created, still-locked keyring (the no-PAM
@@ -1199,6 +1221,29 @@ class FirstRunKeyringProbeTest(unittest.TestCase):
         self.assertEqual(status, module.KEYRING_LOCKED)
         self.assertEqual(calls.count("store"), 1)
 
+    def test_unanswered_prompt_is_not_reprompted(self):
+        # A prompt left unanswered until the call times out: asking
+        # again pops it back up, three times over, and the waits and
+        # the cleanup calls stretch the step to about a minute. One
+        # unanswered prompt is the locked answer; Check again is the
+        # way back, as with a dismissed one.
+        import subprocess as subprocess_module
+        module = self.firstrun()
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv[1], kw.get("timeout")))
+            if argv[1] == "store":
+                raise subprocess_module.TimeoutExpired(argv, kw.get("timeout"))
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        status, _detail = module.keyring_probe(run=run, sleep=lambda _s: None)
+        self.assertEqual(status, module.KEYRING_LOCKED)
+        self.assertEqual([c for c, _t in calls].count("store"), 1)
+        # The cleanup clear is best-effort and must not hold the step
+        # for another full prompt timeout.
+        clear_timeouts = [t for c, t in calls if c == "clear"]
+        self.assertTrue(clear_timeouts and max(clear_timeouts) <= 3)
+
     def test_missing_secret_tool_is_not_retried(self):
         module = self.firstrun()
         calls = []
@@ -1225,6 +1270,35 @@ class CommandNameTest(unittest.TestCase):
         self.assertIsNotNone(problem("123"))
         self.assertIsNotNone(problem("你好"))
         self.assertIsNotNone(problem("a" * 25))
+
+    def test_editor_ctrl_w_deletes_the_word(self):
+        # The editor is modal: the settings window's Ctrl+W handler
+        # never sees keys typed in it, so the dialog answers Ctrl+W
+        # in its own text fields the same way.
+        editor = settings.CommandEditor.__new__(settings.CommandEditor)
+        field = Entry()
+        field.set_text("hello world")
+        editor.get_focus = lambda: field
+        event = types.SimpleNamespace(
+            keyval=settings.Gdk.KEY_w,
+            state=settings.Gdk.ModifierType.CONTROL_MASK)
+        self.assertTrue(editor.on_key_press(editor, event))
+        self.assertEqual(field.get_text(), "hello ")
+        event = types.SimpleNamespace(
+            keyval=settings.Gdk.KEY_w,
+            state=(settings.Gdk.ModifierType.CONTROL_MASK
+                   | settings.Gdk.ModifierType.MOD1_MASK))
+        self.assertFalse(editor.on_key_press(editor, event))
+        self.assertEqual(field.get_text(), "hello ")
+
+    def test_saved_invalid_name_is_flagged_on_open(self):
+        # The live name check ran only on typing: a saved name with
+        # digits opened with no error shown and Save enabled, and
+        # was first refused at Save. The editor now runs the check
+        # as it opens (the stub can't build the whole dialog, so
+        # the wiring is asserted in the source, as #9's is).
+        source = (HERE / "allinoneime-settings").read_text()
+        self.assertIn("self.on_name_changed(self.name_entry)", source)
 
     def test_insert_refuses_digits_and_chinese(self):
         editor = settings.CommandEditor.__new__(settings.CommandEditor)

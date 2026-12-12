@@ -10,9 +10,10 @@ import Glibc
 /// page: the week's stats to its Week page, `@translate`'s languages to its AI page; no place
 /// opens it where it last was, as the Mac's does.
 ///
-/// One window at a time: a second ask while one is running brings no second copy (the window
+/// One window at a time: a second ask while one is running brings no second window (the window
 /// holds no state worth two of, and two saves racing one config file is how a setting is
-/// lost). The running child is remembered and reaped by a watcher thread; asking again after
+/// lost) — the second launch asks the open one to present itself, on the page named. The
+/// running child is remembered and reaped by a watcher thread; asking again after
 /// it closed starts a fresh one. A start that fails is reported (the return, and the log),
 /// never swallowed.
 public enum LinuxSettingsWindow {
@@ -41,12 +42,22 @@ public enum LinuxSettingsWindow {
 
     @discardableResult
     private static func spawn(program: String = "allinoneime-settings", arguments: [String]) -> Bool {
-        // Already running: the ask is answered by the window that's open. (A different page
-        // can't be asked of it — it has no channel to hear one — so the window as it stands
-        // is what the user gets, rather than a second window racing it.)
+        // Already running: for the settings window the ask still goes
+        // through a second launch, which finds the window open, asks
+        // it to present itself on the page named (its single-instance
+        // request), and exits — answering true here instead left
+        // `@stats` looking at whatever page the open window stood on,
+        // unraised. The second launch isn't recorded: the window
+        // tracked is still the first. The first-run window has no
+        // such channel; already open is its answer.
         if let running = runningBox.withLock({ $0[program] }), running.isRunning {
-            return true
+            guard program == "allinoneime-settings" else { return true }
+            return launch(program: program, arguments: arguments, record: false)
         }
+        return launch(program: program, arguments: arguments, record: true)
+    }
+
+    private static func launch(program: String, arguments: [String], record: Bool) -> Bool {
         guard let path = programPath(program) else {
             FileHandle.standardError.write(Data(
                 "allinoneime-linux: \(program) wasn't found beside the engine or in /usr/libexec\n".utf8))
@@ -73,7 +84,7 @@ public enum LinuxSettingsWindow {
                 "allinoneime-linux: \(program) couldn't be started: \(error.localizedDescription)\n".utf8))
             return false
         }
-        runningBox.withLock { $0[program] = process }
+        if record { runningBox.withLock { $0[program] = process } }
         // Reaped off the caller's thread, so the child never lingers as a zombie and the
         // next ask can tell a closed window from an open one.
         DispatchQueue.global(qos: .utility).async {

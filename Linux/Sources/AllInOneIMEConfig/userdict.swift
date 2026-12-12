@@ -5,7 +5,7 @@ import Foundation
 /// The Dictionary page's commands (`main.swift`'s switch): the personal dictionary the page edits,
 /// entry by entry, through the core's store (`LinuxUserDictionary`) — the same storage path the
 /// Mac's Settings → Input → Chinese writes through. A change is saved at once; the engine deploys
-/// it at its next focus (`LinuxRimeFollow`), as it deploys a settings change.
+/// it as typing goes on (`LinuxRimeFollow`'s manifest stamp), as it deploys a settings change.
 
 /// `userdict`: the page's entries, one a line as `text ␉ code ␉ weight` (the settings window reads
 /// them from the dump instead; this is the terminal's view, and a script's).
@@ -28,7 +28,7 @@ func userdictAdd(_ arguments: [String]) {
         weight: arguments.count == 3 ? arguments[2] : LinuxUserDictionary.Entry.defaultWeight)
     do { try LinuxUserDictionary.add(entry, config: load()) }
     catch { fail("the entry can't be saved: \(error.localizedDescription)") }
-    print("entry: \(entry.text) (\(entry.code)) saved — the input method deploys it at its next focus")
+    print("entry: \(entry.text) (\(entry.code)) saved — the input method redeploys it as you go on typing")
 }
 
 /// `userdict-remove <text> <code>`: removes the entry; the last one's removal removes the

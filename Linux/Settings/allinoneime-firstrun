@@ -170,8 +170,12 @@ def _keyring_probe_once(run):
         return classify_keyring_error(detail), detail[:200]
     finally:
         try:
+            # Best-effort cleanup with a short leash: a clear that
+            # prompts (a collection locked again) must not hold the
+            # step for another full prompt timeout on top of the
+            # probe's own.
             run(["secret-tool", "clear"] + attributes,
-                capture_output=True, timeout=10)
+                capture_output=True, timeout=3)
         except Exception:
             pass  # nothing more can be done; the probe is uniquely this run's
 
@@ -194,10 +198,14 @@ def keyring_probe(run=subprocess.run, sleep=time.sleep, attempts=3, on_retry=Non
             return status, detail
         if detail == "secret-tool isn't installed":
             break
-        if "dismissed" in detail.lower():
-            # The user just said no to the unlock prompt: asking again at
-            # once would only pop it back up. The step's words and its
-            # Check again button are the way back.
+        if "dismissed" in detail.lower() \
+                or detail == "the keyring prompt wasn't answered":
+            # The user just said no to the unlock prompt, or left it
+            # unanswered until it timed out: asking again at once
+            # would only pop it back up — three unanswered prompts
+            # and their cleanups held the step for about a minute.
+            # The step's words and its Check again button are the
+            # way back.
             break
         if attempt < attempts:
             if on_retry is not None:

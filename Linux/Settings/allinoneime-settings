@@ -526,11 +526,19 @@ def normalize_data(raw):
 PAGES = ["ai", "general", "dictionary", "commands", "week", "more", "about"]
 
 
+def _plain_ctrl(state):
+    """Ctrl without Alt or Super: Ctrl+Alt+W/Q (and Ctrl+Super+…) are
+    other shortcuts — the desktop's or an app's — not this window's
+    Ctrl+W/Ctrl+Q, and answering them deleted a word or quit."""
+    return (bool(state & Gdk.ModifierType.CONTROL_MASK)
+            and not state & (Gdk.ModifierType.MOD1_MASK
+                             | Gdk.ModifierType.SUPER_MASK))
+
+
 def is_quit_key(keyval, state):
     """Whether a key press is Ctrl+Q (either case: Shift or Caps Lock
     with it still quits), the settings window's keyboard close."""
-    return (keyval in (Gdk.KEY_q, Gdk.KEY_Q)
-            and bool(state & Gdk.ModifierType.CONTROL_MASK))
+    return keyval in (Gdk.KEY_q, Gdk.KEY_Q) and _plain_ctrl(state)
 
 
 def is_delete_word_key(keyval, state):
@@ -539,8 +547,7 @@ def is_delete_word_key(keyval, state):
     editors answer it. GtkEntry itself binds no Ctrl+W (its word
     delete is Ctrl+Backspace), so left to the field it did nothing
     at all (round 20: the API key field's dots stood unchanged)."""
-    return (keyval in (Gdk.KEY_w, Gdk.KEY_W)
-            and bool(state & Gdk.ModifierType.CONTROL_MASK))
+    return keyval in (Gdk.KEY_w, Gdk.KEY_W) and _plain_ctrl(state)
 
 
 def _is_cjk_char(char):
@@ -1740,8 +1747,8 @@ class SettingsWindow(Gtk.Window):
     # -- Dictionary page ----------------------------------------------------
     # The personal dictionary, entry by entry: the Mac's Settings → Input → Chinese holds these in
     # imported files; this page edits the one dictionary the tool keeps for it (`userdict`), through
-    # the same core store either way. A change is saved at once and deployed by the engine at its
-    # next focus, like a fuzzy-pinyin change.
+    # the same core store either way. A change is saved at once and the engine redeploys it as
+    # typing goes on (the manifest stamp it watches), like a fuzzy-pinyin change.
 
     def build_dictionary_page(self):
         scroll, page = self.scrolled_page()
@@ -1749,7 +1756,7 @@ class SettingsWindow(Gtk.Window):
         note = Gtk.Label(
             label="Your own words for pinyin, kept on this machine in Rime's user folder "
             "(the core's personal-dictionary store). Adding or removing one redeploys "
-            "the dictionary at the input method's next focus — Chinese input pauses "
+            "the dictionary as you go on typing — Chinese input pauses "
             "while it compiles.",
             xalign=0,
         )
@@ -2891,6 +2898,7 @@ class CommandEditor(Gtk.Dialog):
         # Validate before the dialog closes: an unreadable field keeps the editor open
         # with the problem said in it, instead of the edits vanishing with the dialog.
         self.connect("response", self.on_response)
+        self.connect("key-press-event", self.on_key_press)
         self.set_default_size(520, 480)
         self.original = command
         command = command or {"name": "", "type": "prompt"}
@@ -3005,7 +3013,10 @@ class CommandEditor(Gtk.Dialog):
         self.timeout_spin.connect(
             "value-changed", lambda _s: setattr(self, "_timeout_touched", True))
         box.show_all()
-        self.error_label.hide()
+        # A saved name this editor can't accept (digits, over 24 — a
+        # config another surface wrote) is said at once, Save held,
+        # not first at Save: the live check only ran on typing.
+        self.on_name_changed(self.name_entry)
         self.on_type_changed(self.type_combo)
 
     @staticmethod
@@ -3046,6 +3057,19 @@ class CommandEditor(Gtk.Dialog):
             if hasattr(self, "get_widget_for_response") else None
         if save is not None:
             save.set_sensitive(problem is None)
+
+    def on_key_press(self, _dialog, event):
+        """Ctrl+W deletes the word before the cursor in the editor's
+        text fields, as in the settings window's own: the dialog is
+        modal, so the window's handler never sees the key here, and
+        GtkEntry binds no Ctrl+W of its own — left alone it did
+        nothing in the editor while working everywhere else."""
+        if is_delete_word_key(event.keyval, event.state):
+            focus = self.get_focus()
+            if isinstance(focus, (Gtk.Entry, Gtk.TextView)):
+                delete_word_before_cursor(focus)
+                return True
+        return False
 
     def on_response(self, _dialog, response):
         if response != Gtk.ResponseType.OK:

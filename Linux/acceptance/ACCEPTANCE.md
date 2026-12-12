@@ -2062,3 +2062,41 @@ to ✓; edit stays ◐). Rule-1 widening confirmed by owner 2026-12-12.
 Unverified: microphone, cloud/CLI sign-in, GNOME/Wayland, notification
 bubble, Chinese-UI auxiliary wording, command-name real-keyboard entry,
 keyring prompt manual dismissal, PNG paste commit.
+
+## Round 21 — the 12 round-20-review tails (5 medium + 7 low) fixed and retested
+
+Evidence: `round21-work/` (logs, screenshots, SUMMARY.md). Packaged build
+retested live; final .deb 72,036,548 bytes, sha256 7629a501…,
+check-package ok. Tests Swift 323/323, settings Python 58/58.
+Ledger unchanged **✓79 · ◐63** (tails only; edit stays ◐).
+
+1. `@open` symlink escape: a `Documents/evil-link -> ~/.config` link and an
+   ancestor swap (`Documents` itself replaced by a link to `~/.config`,
+   new file created inside) both leak nothing — searching the target file
+   names gives no result; a normal Documents needle is found. PASS live.
+2. `@open` rescan cap: 3,000 files dropped into Documents at once, search
+   still answers immediately. The 30,000 index cap is unit evidence
+   (OpenSearchTests). PASS (live part).
+3/4. Scheme-retry / owed-Shift settling: switch to Xiaohe, Shift tapped and
+   `hello` typed during deployment — after deployment the field is English
+   with a truthful indicator and `hello` literal; Shift back to Chinese,
+   nihc→你好； switch back to full with two Shift taps ends Chinese,
+   nihao→你好. The scheme-data-missing retry and the owed double-tap
+   ordering (deployment too fast when cached) rest on
+   Round21RetryShiftTests unit evidence. PASS with that caveat.
+5. `@edit` not persisted: fresh HOME first save writes `config.json` with
+   no `edit`; Settings Commands says "No custom commands yet."; `@edit`
+   is first in the @ list and runs against the stub; config still clean
+   afterwards. PASS live.
+C tails: `@stats` with Settings already open raises the window and
+switches to This Week; Ctrl+Alt+W deletes nothing in a settings field,
+Ctrl+W deletes the word. The other C lows are unit/Python evidence only.
+
+Package acceptance on the packaged build: fresh-user nihao→你好， Zhuyin
+su3cl3→你好， Wubi wq/vb→你好， Xiaohe nihc→你好， Quick cold start
+ab→明， `@improve` stub end-to-end, clipboard history open/pick/commit,
+uninstall removes binaries/share/doc and keeps user config.
+
+Unverified: scheme-data-missing retry live, owed-Shift double-tap ordering
+live, 30k index cap live, remaining C lows live, microphone, cloud/CLI
+sign-in, GNOME/Wayland, notification bubble.

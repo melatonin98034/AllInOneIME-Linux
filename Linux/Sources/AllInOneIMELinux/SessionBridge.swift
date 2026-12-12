@@ -56,8 +56,8 @@ public final class SessionBridge: @unchecked Sendable {
     /// without the capability), and whether its content type says a password field (nil: never told). Every
     /// read of the field goes by these; a replacement of the field's text drops the surrounding text, which
     /// no longer says what the field holds until the client tells it anew.
-    private var surrounding: SurroundingText?
-    private var passwordField: Bool?
+    var surrounding: SurroundingText?
+    var passwordField: Bool?
     /// What the client told of the next field before it took the focus — the GTK order: the content
     /// type (and sometimes the surrounding text) is set, then the field is focused. Held apart from
     /// the focused field's own telling, so `focusIn` can drop everything the last field said and
@@ -97,13 +97,13 @@ public final class SessionBridge: @unchecked Sendable {
     private var timers: [TimerID: DispatchWorkItem] = [:]
     /// The settings as the session reads them, kept for what the shell itself goes by: a type-out's pace
     /// is the config's, read when a result is to be typed out.
-    private let loadSettings: () -> Config
+    let loadSettings: () -> Config
     /// Level one and voice as the services answer them, kept for what only
     /// the shell can say: dictionaries still deploying (a pinyin letter is
     /// swallowed with the loading notice, not put in as English), and the
     /// voice key held with no voice package (dictation unavailable, said —
     /// the session never arms the key then, so nothing else would).
-    private let levelOneProvider: () -> LevelOne
+    let levelOneProvider: () -> LevelOne
     private let voiceSupportedProvider: () -> Bool
     /// What a field starts in, as the core decides it (`Config.startingInput`:
     /// what the app learned, else its profile, else the default), kept so
@@ -132,10 +132,12 @@ public final class SessionBridge: @unchecked Sendable {
     /// field stays in whatever language it was, with no way back the user
     /// can discover (round 18). The tap is owed instead and replayed as
     /// soon as deployment lands (`applyLoadingSwitchTapOwed`), ahead of
-    /// the key that found level one ready. `loadingShiftPressedAt` is a
+    /// the key or modifier change that found level one ready, so a
+    /// second tap switches from where the owed one left the field.
+    /// `loadingShiftPressedAt` is a
     /// Shift press seen while deploying, for telling a tap from a hold.
-    private var loadingSwitchTapOwed = false
-    private var loadingShiftPressedAt: TimeInterval?
+    var loadingSwitchTapOwed = false
+    var loadingShiftPressedAt: TimeInterval?
     /// The language notice (`showLanguageNoticeIfNeeded`) is the line's
     /// owner now: it comes down when the user types or the ghost shows,
     /// rather than standing over the field's own work.
@@ -525,6 +527,11 @@ public final class SessionBridge: @unchecked Sendable {
                                                     passwordField: passwordField) {
                 session.fieldWants(forModifiers: change, given: $0)
             }
+            // What the field owes settles before this change is read
+            // (`SessionBridgeSettling`): an owed switch tap, and a
+            // failed selection's retries.
+            applyLoadingSwitchTapOwed()
+            settleSchemaSelectionRetry()
             let inputBefore = session.composer.input
             noteLoadingSwitchTap(keyval: keyval, state: state, after: after)
             apply(session.handle(.modifiers(change, context)).outputs)
@@ -582,6 +589,7 @@ public final class SessionBridge: @unchecked Sendable {
             loadingEscaped = false
             replayHeldLetters()
             applyLoadingSwitchTapOwed()
+            settleSchemaSelectionRetry()
             fieldInput = session.composer.input
         }
         // ⌃⌦ deletes the highlighted candidate, as it does on the Mac. There the key reaches the
@@ -602,11 +610,11 @@ public final class SessionBridge: @unchecked Sendable {
         let context = LinuxFieldReading.context(for: event, surrounding: surrounding, passwordField: passwordField) {
             session.fieldWants(for: event, given: $0)
         }
-        // A space picking an English word inside a command's draft
-        // (`englishWordPickedBySpace`): the word it is about to put in,
+        // A space picking a word inside a command's draft
+        // (`wordPickedBySpace`): the word it is about to put in,
         // remembered before the key so the space the pick consumed can
         // be given back after it (below).
-        let pickedEnglish = Self.englishWordPickedBySpace(
+        let pickedWord = Self.wordPickedBySpace(
             keyval: keyval, modifiers: modifiers, composer: session.composer)
         let response = session.handle(.key(event, context))
         apply(response.outputs)
@@ -622,9 +630,9 @@ public final class SessionBridge: @unchecked Sendable {
         // it is, where the pick finished the composition and the word
         // stands at the draft's end without one. Not where Space is
         // the action key: there a second space would run the command.
-        if let pickedEnglish, loadSettings().actionKey != .space,
+        if let pickedWord, loadSettings().actionKey != .space,
            !session.composer.engineState.isComposing,
-           session.composer.draft.hasSuffix(pickedEnglish) {
+           session.composer.draft.hasSuffix(pickedWord) {
             let space = IBusKeyMapping.keyEvent(keyval: 0x20, keycode: keycode, state: 0, characters: " ")
             let spaceContext = LinuxFieldReading.context(
                 for: space, surrounding: surrounding, passwordField: passwordField) {
@@ -637,15 +645,17 @@ public final class SessionBridge: @unchecked Sendable {
         return response.handled
     }
 
-    /// The English word a plain space is about to pick inside a
-    /// command's draft (a command written, or one @'s text), or nil:
-    /// the composition's highlighted candidate, where it is an English
-    /// word (ASCII letters, an apostrophe inside one) — a Chinese
-    /// candidate takes no separating space, and outside a draft the
-    /// core's own `spaceBefore` already separates English words in
-    /// the field. What `key` gives the consumed space back for.
-    static func englishWordPickedBySpace(keyval: UInt32, modifiers: Modifiers,
-                                         composer: Composer) -> String? {
+    /// The word a plain space is about to pick inside a command's
+    /// draft (a command written, or one @'s text), or nil: the
+    /// composition's highlighted candidate, where it is a word of a
+    /// space-separated script (letters — accented ones too, as in
+    /// café — digits, an apostrophe or hyphen inside one) — a
+    /// Chinese or Japanese candidate takes no separating space, and
+    /// outside a draft the core's own `spaceBefore` already
+    /// separates English words in the field. What `key` gives the
+    /// consumed space back for.
+    static func wordPickedBySpace(keyval: UInt32, modifiers: Modifiers,
+                                  composer: Composer) -> String? {
         guard keyval == 0x20, modifiers.subtracting(.capsLock).isEmpty,
               composer.draftCommand != nil || composer.oneAt != nil,
               composer.engineState.isComposing,
@@ -654,11 +664,7 @@ public final class SessionBridge: @unchecked Sendable {
         else { return nil }
         let word = composer.engineState
             .candidates[composer.engineState.highlighted].text
-        guard !word.isEmpty,
-              word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }),
-              word.contains(where: \.isLetter)
-        else { return nil }
-        return word
+        return LinuxDraftWord.isSpaceSeparated(word) ? word : nil
     }
 
     /// The settings the Rime data is made from changed since this field
@@ -694,7 +700,7 @@ public final class SessionBridge: @unchecked Sendable {
     /// The input this field is in where level one stands, recorded for
     /// a redeploy in the same field; deployment landing also ends a
     /// loading hold's escape (the next stall holds, and escapes, afresh).
-    private func recordFieldInputIfReady() {
+    func recordFieldInputIfReady() {
         guard case .starting = levelOneProvider() else {
             fieldInput = session.composer.input
             loadingEscaped = false
@@ -916,38 +922,6 @@ public final class SessionBridge: @unchecked Sendable {
         }
     }
 
-    /// The switch tap owed from deployment, replayed now that level one
-    /// stands: the switch key pressed and released, as the session
-    /// reads a tap, so the field changes language as the user asked
-    /// while the dictionaries prepared.
-    private func applyLoadingSwitchTapOwed() {
-        guard loadingSwitchTapOwed else { return }
-        loadingSwitchTapOwed = false
-        loadingShiftPressedAt = nil
-        let now = ProcessInfo.processInfo.systemUptime
-        let changes: [ModifierChange]
-        if loadSettings().switchKey == .capsLock {
-            changes = [ModifierChange(key: .capsLock, modifiers: [.capsLock], timestamp: now)]
-        } else {
-            changes = [
-                ModifierChange(key: .modifier(.shift, .left), modifiers: [.shift], timestamp: now),
-                ModifierChange(key: .modifier(.shift, .left), modifiers: [], timestamp: now + 0.01),
-            ]
-        }
-        let inputBefore = session.composer.input
-        for change in changes {
-            let context = LinuxFieldReading.context(forModifiers: change, surrounding: surrounding,
-                                                    passwordField: passwordField) {
-                session.fieldWants(forModifiers: change, given: $0)
-            }
-            apply(session.handle(.modifiers(change, context)).outputs)
-        }
-        recordFieldInputIfReady()
-        if session.composer.input != inputBefore {
-            showLanguageNoticeIfNeeded()
-        }
-    }
-
     /// The field's language said on the auxiliary line where it isn't
     /// Chinese and Chinese is on: the mode, and the switch key that
     /// brings Chinese back. Nothing in this shell otherwise shows which
@@ -956,13 +930,13 @@ public final class SessionBridge: @unchecked Sendable {
     /// the way back undiscoverable (round 18). At a focus, and after a
     /// switch out of Chinese; the next panel or ghost rendering takes
     /// the line back, as any notice's.
-    private func showLanguageNoticeIfNeeded() {
+    func showLanguageNoticeIfNeeded() {
         let config = loadSettings()
         guard config.inputLanguages.contains(.chinese),
               config.inputLanguages.count > 1 else { return }
         let input = fieldInput ?? startingInput(config)
         guard input != .language(.chinese) else { return }
-        showNotice(Self.languageHint(switchKey: config.switchKey))
+        showNotice(Self.languageHint(input: input, switchKey: config.switchKey))
         languageNoticeUp = true
     }
 
@@ -987,11 +961,18 @@ public final class SessionBridge: @unchecked Sendable {
         }
     }
 
-    /// The way back to Chinese, named by the switch key in force.
-    static func languageHint(switchKey: SwitchKey) -> String {
-        switchKey == .capsLock
-            ? tr("英文 · 按 Caps Lock 切回中文", "English · press Caps Lock for Chinese")
-            : tr("英文 · 单按 Shift 切回中文", "English · tap Shift for Chinese")
+    /// The way back to Chinese, named by the switch key in force —
+    /// and the input the field is actually in: a French, Korean or
+    /// Code field was told it was in English, which is the one thing
+    /// this line exists to say truthfully.
+    static func languageHint(input: Input, switchKey: SwitchKey) -> String {
+        let name = input.language?.name(in: UIText.language)
+            ?? tr("代码", "Code")
+        return switchKey == .capsLock
+            ? tr("\(name) · 按 Caps Lock 切回中文",
+                 "\(name) · press Caps Lock for Chinese")
+            : tr("\(name) · 单按 Shift 切回中文",
+                 "\(name) · tap Shift for Chinese")
     }
 
     /// The dictation-unavailable notice, once the voice key has been
@@ -1180,7 +1161,7 @@ public final class SessionBridge: @unchecked Sendable {
     /// client told surrounding text — where it told none, the text goes in at the caret as a plain insertion;
     /// the caret is not moved, and the platform actions IBus gives no way to do are logged, never the
     /// text. A text going in settles a type-out in flight first, as a key does.
-    private func apply(_ outputs: [SessionOutput]) {
+    func apply(_ outputs: [SessionOutput]) {
         var check: ReplacementCheck?
         // A stack, not recursion: an output that asks the field a question (`readField` and its kin)
         // is answered by handing the session an event, whose own outputs may ask again — answered

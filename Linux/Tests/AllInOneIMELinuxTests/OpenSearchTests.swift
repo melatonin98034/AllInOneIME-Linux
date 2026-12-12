@@ -137,6 +137,188 @@ import Testing
         #expect(byName.first?.matchedContent == false)
     }
 
+    /// A symlinked folder in Documents pointing outside the indexed
+    /// roots (as one to `~/.config` would): the walk lists the link
+    /// itself and never descends it, and the changed-folder re-read
+    /// must hold the same line — the target's file names never enter
+    /// the index, however the link arrives (created after the index,
+    /// there before it, or replacing a folder that was indexed).
+    @Test func aSymlinkedFolderNeverLeaksItsTargetsNames() throws {
+        let fm = FileManager.default
+        for linkFirst in [false, true] {
+            let root = fm.temporaryDirectory
+                .appendingPathComponent("aioime-open-link-\(UUID().uuidString)")
+            let home = root.appendingPathComponent("home")
+            let documents = home.appendingPathComponent("Documents")
+            let outside = root.appendingPathComponent("outside")
+            try fm.createDirectory(at: documents, withIntermediateDirectories: true)
+            try fm.createDirectory(at: outside.appendingPathComponent("inner"),
+                                   withIntermediateDirectories: true)
+            try "secret".write(to: outside.appendingPathComponent("secret-needle.txt"),
+                               atomically: true, encoding: .utf8)
+            try "deep".write(to: outside.appendingPathComponent("inner/deep-secret.txt"),
+                             atomically: true, encoding: .utf8)
+            let link = documents.appendingPathComponent("link")
+            if linkFirst { try fm.createSymbolicLink(at: link, withDestinationURL: outside) }
+            let search = LinuxOpenSearch(appDirs: [], fileRoots: [home])
+            search.refreshFilesIfStale()
+            if !linkFirst { try fm.createSymbolicLink(at: link, withDestinationURL: outside) }
+            let t0 = Date()
+            search.refreshChangedFolders(now: t0.addingTimeInterval(2))
+            #expect(search.results(for: "secret", history: OpenHistory()).isEmpty,
+                    "linkFirst: \(linkFirst)")
+            // The link itself is a row, as the walk lists it; only its
+            // target's contents are out of bounds.
+            #expect(search.results(for: "link", history: OpenHistory())
+                .contains { $0.path == link.path }, "linkFirst: \(linkFirst)")
+
+            // The target changing under the link (its folder's time
+            // moves) doesn't open it either.
+            try "more".write(to: outside.appendingPathComponent("more-secret.txt"),
+                             atomically: true, encoding: .utf8)
+            search.refreshChangedFolders(now: t0.addingTimeInterval(4))
+            #expect(search.results(for: "secret", history: OpenHistory()).isEmpty,
+                    "linkFirst: \(linkFirst)")
+
+            // A real folder replaced by a link to the outside: what it
+            // held leaves the index, the target's names stay out.
+            let project = documents.appendingPathComponent("project")
+            try fm.createDirectory(at: project, withIntermediateDirectories: true)
+            try "mine".write(to: project.appendingPathComponent("project-needle.txt"),
+                             atomically: true, encoding: .utf8)
+            search.refreshChangedFolders(now: t0.addingTimeInterval(6))
+            #expect(search.results(for: "project-needle", history: OpenHistory())
+                .contains { $0.path == project.appendingPathComponent("project-needle.txt").path })
+            try fm.removeItem(at: project)
+            try fm.createSymbolicLink(at: project, withDestinationURL: outside)
+            search.refreshChangedFolders(now: t0.addingTimeInterval(8))
+            #expect(search.results(for: "project-needle", history: OpenHistory()).isEmpty)
+            #expect(search.results(for: "secret", history: OpenHistory()).isEmpty)
+        }
+    }
+
+    /// The escape a plain link doesn't make on this Foundation (a
+    /// symlinked folder isn't descended, or even listed as a folder):
+    /// a watched folder's ancestor swapped for a link. `Documents`
+    /// was real, so `Documents/project` is watched; `Documents`
+    /// becomes a link to a folder outside the roots (as `~/.config`
+    /// is, hidden from the walk) that also holds a `project`, and
+    /// the re-read of the watched path must not list that project's
+    /// files under the watched name.
+    @Test func aSwappedAncestorCannotEscapeTheRoots() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("aioime-open-swap-\(UUID().uuidString)")
+        let home = root.appendingPathComponent("home")
+        let documents = home.appendingPathComponent("Documents")
+        let project = documents.appendingPathComponent("project")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        try "mine".write(to: project.appendingPathComponent("project-needle.txt"),
+                         atomically: true, encoding: .utf8)
+        let search = LinuxOpenSearch(appDirs: [], fileRoots: [home])
+        search.refreshFilesIfStale()
+        #expect(search.results(for: "project-needle", history: OpenHistory())
+            .contains { $0.path == project.appendingPathComponent("project-needle.txt").path })
+
+        let outside = root.appendingPathComponent("outside")
+        try fm.createDirectory(at: outside.appendingPathComponent("project/inner"),
+                               withIntermediateDirectories: true)
+        try "secret".write(to: outside.appendingPathComponent("project/secret-needle.txt"),
+                           atomically: true, encoding: .utf8)
+        try "deep".write(to: outside.appendingPathComponent("project/inner/deep-secret.txt"),
+                         atomically: true, encoding: .utf8)
+        try fm.removeItem(at: documents)
+        try fm.createSymbolicLink(at: documents, withDestinationURL: outside)
+        search.refreshChangedFolders(now: Date().addingTimeInterval(2))
+        #expect(search.results(for: "secret", history: OpenHistory()).isEmpty)
+        #expect(search.results(for: "project-needle", history: OpenHistory()).isEmpty)
+    }
+
+    /// Tens of thousands of files landing in Documents at once (an
+    /// archive unpacked): the changed-folder merge holds the index to
+    /// the walk's own limit — a small stand-in here — instead of
+    /// growing it past what a search scans, and what fits is found.
+    /// Room freed by deletions is reused; the index never passes the
+    /// limit however often the folder changes.
+    @Test func aFloodOfNewFilesCannotGrowTheIndexPastItsLimit() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("aioime-open-flood-\(UUID().uuidString)")
+        let home = root.appendingPathComponent("home")
+        let documents = home.appendingPathComponent("Documents")
+        try fm.createDirectory(at: documents, withIntermediateDirectories: true)
+        try "old".write(to: documents.appendingPathComponent("old.txt"),
+                        atomically: true, encoding: .utf8)
+        let search = LinuxOpenSearch(appDirs: [], fileRoots: [home], fileIndexLimit: 12)
+        search.refreshFilesIfStale()
+        #expect(search.fileIndexCount == 2)  // Documents and old.txt
+
+        for index in 0..<30 {
+            try "bulk".write(to: documents.appendingPathComponent(
+                String(format: "bulk-%02d.txt", index)), atomically: true, encoding: .utf8)
+        }
+        let bulkDir = documents.appendingPathComponent("bulkdir")
+        try fm.createDirectory(at: bulkDir, withIntermediateDirectories: true)
+        for index in 0..<30 {
+            try "deep".write(to: bulkDir.appendingPathComponent(
+                String(format: "deep-%02d.txt", index)), atomically: true, encoding: .utf8)
+        }
+        let t0 = Date()
+        search.refreshChangedFolders(now: t0.addingTimeInterval(2))
+        #expect(search.fileIndexCount == 12)
+        #expect(!search.results(for: "bulk", history: OpenHistory()).isEmpty)
+
+        // More files, another change: still the limit, and a search
+        // still answers from the capped index.
+        for index in 30..<60 {
+            try "bulk".write(to: documents.appendingPathComponent(
+                String(format: "bulk-%02d.txt", index)), atomically: true, encoding: .utf8)
+        }
+        search.refreshChangedFolders(now: t0.addingTimeInterval(4))
+        #expect(search.fileIndexCount == 12)
+        #expect(!search.results(for: "bulk", history: OpenHistory()).isEmpty)
+
+        // Deletions free room the next change reuses (a name sorting
+        // first, as the walk's own truncation takes them in order).
+        for index in 0..<5 {
+            try fm.removeItem(at: documents.appendingPathComponent(
+                String(format: "bulk-%02d.txt", index)))
+        }
+        let needle = documents.appendingPathComponent("aaa-needle.txt")
+        try "needle".write(to: needle, atomically: true, encoding: .utf8)
+        search.refreshChangedFolders(now: t0.addingTimeInterval(6))
+        #expect(search.fileIndexCount <= 12)
+        #expect(search.results(for: "aaa-needle", history: OpenHistory())
+            .contains { $0.path == needle.path })
+    }
+
+    /// The same bound where the flood arrives as one new subfolder:
+    /// its whole subtree is walked and merged only up to the room the
+    /// index has, not a limit of its own per folder.
+    @Test func aNewSubfoldersFloodIsCappedToo() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("aioime-open-subflood-\(UUID().uuidString)")
+        let home = root.appendingPathComponent("home")
+        let documents = home.appendingPathComponent("Documents")
+        try fm.createDirectory(at: documents, withIntermediateDirectories: true)
+        let search = LinuxOpenSearch(appDirs: [], fileRoots: [home], fileIndexLimit: 12)
+        search.refreshFilesIfStale()
+        #expect(search.fileIndexCount == 1)  // Documents
+
+        for folder in ["flood-a", "flood-b"] {
+            let dir = documents.appendingPathComponent(folder)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for index in 0..<30 {
+                try "deep".write(to: dir.appendingPathComponent(
+                    String(format: "deep-%02d.txt", index)), atomically: true, encoding: .utf8)
+            }
+        }
+        search.refreshChangedFolders(now: Date().addingTimeInterval(2))
+        #expect(search.fileIndexCount == 12)
+        #expect(!search.results(for: "deep", history: OpenHistory()).isEmpty)
+    }
+
     /// A small character table where the production one (rime-ice's 8105) would sit: two characters.
     private func tableFile() -> URL {
         let file = FileManager.default.temporaryDirectory

@@ -30,7 +30,47 @@ public enum LinuxConfigAdapt {
         var config = Config.fresh
         config.inputLanguages = [.chinese, .english]
         config.defaultInput = .chinese
-        return adapt(config, configFileExists: true)
+        // No supplied `@edit`: this config is what Settings dumps and
+        // a first save writes whole, and the supplied command is the
+        // engine's, never the user's — written down, it stood in
+        // Settings as theirs, and deleting it only had the engine
+        // supply it again.
+        return adapt(config, configFileExists: true, supplyEdit: false)
+    }
+
+    /// The `@edit` the engine supplies (`adapt`), as one value: what
+    /// a config written before `freshConfig` stopped carrying it may
+    /// hold, told apart from a user's own `edit` by its exact words
+    /// (the summary in either interface language — it was English
+    /// only when it could be written down).
+    static var suppliedEdit: CustomCommand {
+        CustomCommand(
+            name: "edit", type: .prompt,
+            summary: tr("改写你输入的文字", "Rewrite the text you type"),
+            prompt: "Rewrite the user's text, keeping its language, meaning and tone, "
+                + "and fixing wording, grammar and clarity. "
+                + "Answer with the rewritten text only, nothing else.")
+    }
+
+    static func isSuppliedEdit(_ command: CustomCommand) -> Bool {
+        let supplied = suppliedEdit
+        return command.name.lowercased() == supplied.name
+            && command.type == supplied.type
+            && command.prompt == supplied.prompt
+            && (command.summary == supplied.summary
+                || command.summary == "Rewrite the text you type"
+                || command.summary == "改写你输入的文字")
+    }
+
+    /// `config` without the supplied `@edit` where a first save wrote
+    /// it down (`freshConfig`): Settings neither lists it as the
+    /// user's own nor writes it back, and the engine supplies it
+    /// where it reads the config either way. A user's own `edit` —
+    /// edited, or written themselves — stands.
+    public static func withoutSuppliedEdit(_ config: Config) -> Config {
+        var config = config
+        config.customCommands.removeAll(where: isSuppliedEdit)
+        return config
     }
 
     /// `config` with the providers this platform can't use mapped to one
@@ -48,9 +88,13 @@ public enum LinuxConfigAdapt {
     /// Chinese from the first field, before any settings window has
     /// been opened to save them. A file that exists is the user's word
     /// and is respected exactly, English-only included.
+    /// `supplyEdit` is the engine's reading only: a config on its way
+    /// to Settings or to the file (`freshConfig`) leaves the supplied
+    /// `@edit` out, so it is never listed as the user's or written.
     public static func adapt(_ config: Config,
                              notesFolder: URL = LinuxPaths.notesDir,
-                             configFileExists: Bool? = nil) -> Config {
+                             configFileExists: Bool? = nil,
+                             supplyEdit: Bool = true) -> Config {
         var config = config
         if config.provider == .hosted || config.provider == .apple {
             config.provider = .anthropic
@@ -78,13 +122,14 @@ public enum LinuxConfigAdapt {
         // is theirs and stands instead. With a selection the core's own
         // edit row still comes first as before; this only makes the
         // typed name find a command that does the same kind of work.
-        if !config.customCommands.contains(where: { $0.name.lowercased() == "edit" }) {
-            config.customCommands.append(CustomCommand(
-                name: "edit", type: .prompt,
-                summary: "Rewrite the text you type",
-                prompt: "Rewrite the user's text, keeping its language, meaning and tone, "
-                    + "and fixing wording, grammar and clarity. "
-                    + "Answer with the rewritten text only, nothing else."))
+        if supplyEdit {
+            // A supplied copy a first save wrote down is replaced by
+            // this reading's own (its summary in the interface
+            // language now), never left standing as the user's.
+            config.customCommands.removeAll(where: isSuppliedEdit)
+            if !config.customCommands.contains(where: { $0.name.lowercased() == "edit" }) {
+                config.customCommands.append(suppliedEdit)
+            }
         }
         return config
     }
@@ -260,6 +305,27 @@ public enum LinuxEngineNotices {
     public static func configUnreadable(path: String) -> String {
         tr("配置文件读不了（\(path)），暂时用默认设置：修好或删掉它后恢复",
            "The config file couldn't be read (\(path)); default settings are in use until it's fixed or removed")
+    }
+}
+
+/// Whether a candidate picked by Space inside a command's draft is a
+/// word of a space-separated script, owed the separating space the
+/// pick consumed (`SessionBridge.wordPickedBySpace`): letters —
+/// accented ones too, as in café — digits, an apostrophe or hyphen
+/// inside one (well-known). A Chinese or Japanese candidate takes
+/// no separating space; plain ASCII letters alone left café and
+/// well-known glued to the next word.
+public enum LinuxDraftWord {
+    public static func isSpaceSeparated(_ word: String) -> Bool {
+        !word.isEmpty
+            && word.allSatisfy { $0.isLetter || $0.isNumber || $0 == "'" || $0 == "-" }
+            && word.contains(where: \.isLetter)
+            && !word.unicodeScalars.contains { scalar in
+                (0x3400...0x4DBF).contains(scalar.value)
+                    || (0x4E00...0x9FFF).contains(scalar.value)
+                    || (0x3040...0x30FF).contains(scalar.value)
+                    || (0x31F0...0x31FF).contains(scalar.value)
+            }
     }
 }
 

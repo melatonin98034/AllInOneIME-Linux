@@ -82,6 +82,8 @@ import Testing
             "nihao": ["你好"], "jintian": ["今天"],
             "in": ["in"], "minute": ["minute"],
             "drink": ["drink"], "water": ["water"],
+            "cafe": ["café"], "merci": ["merci"],
+            "wellknown": ["well-known"], "done": ["done"],
         ]
         var services = SessionServices.linux(engine: engine)
         services.loadSettings = {
@@ -122,6 +124,69 @@ import Testing
         bridge.flushAfterKey()
         #expect(client.preedit?.text.contains("你好今天") == true)
         #expect(client.preedit?.text.contains("你好 今天") != true)
+    }
+
+    @Test func anAccentedOrHyphenatedWordKeepsItsSeparatingSpace() {
+        // The separator the space pick owes back is for a word in a
+        // space-separated script, not only plain ASCII letters: a
+        // French candidate (café) and a hyphenated one (well-known)
+        // glued to the next word in a draft.
+        let (bridge, client) = makeBridge()
+        bridge.focusIn()
+        type(bridge, "@reminder cafe merci")
+        bridge.flushAfterKey()
+        #expect(client.preedit?.text.contains("café merci") == true)
+        let (bridge2, client2) = makeBridge()
+        bridge2.focusIn()
+        type(bridge2, "@reminder wellknown done")
+        bridge2.flushAfterKey()
+        #expect(client2.preedit?.text.contains("well-known done") == true)
+    }
+
+    @Test func theFreshConfigWrittenOnFirstSaveHasNoSuppliedEdit() {
+        // `freshConfig` is what the config tool dumps for Settings and
+        // writes whole on a first save: the supplied `@edit` is the
+        // engine's, never the user's, so it must not stand in it —
+        // while the engine's adapted config still offers it.
+        #expect(!LinuxConfigAdapt.freshConfig().customCommands
+            .contains { $0.name == "edit" })
+        #expect(LinuxConfigAdapt.adapt(.fresh, configFileExists: true)
+            .customCommands.contains { $0.name == "edit" })
+    }
+
+    @Test func aSuppliedEditWrittenDownIsNotTheUsersOwn() {
+        // A config a first save already wrote the supplied `@edit`
+        // into: Settings' reading drops exactly that copy, a user's
+        // own `edit` stands, and the engine still offers one.
+        let adapted = LinuxConfigAdapt.adapt(.fresh, configFileExists: true)
+        let cleaned = LinuxConfigAdapt.withoutSuppliedEdit(adapted)
+        #expect(!cleaned.customCommands.contains { $0.name == "edit" })
+        var own = Config.fresh
+        own.customCommands = [CustomCommand(
+            name: "edit", type: .prompt, summary: "mine", prompt: "mine")]
+        #expect(LinuxConfigAdapt.withoutSuppliedEdit(own)
+            .customCommands.count == 1)
+        // The supplied row speaks the interface language, as the
+        // built-in rows do.
+        let supplied = adapted.customCommands.first { $0.name == "edit" }
+        #expect(supplied?.summary
+            == tr("改写你输入的文字", "Rewrite the text you type"))
+    }
+
+    @Test func theLanguageHintNamesTheInputTheFieldIsIn() {
+        // A French or Korean field was told it was in English.
+        for language in [Language.french, .korean, .hindi] {
+            let hint = SessionBridge.languageHint(
+                input: .language(language), switchKey: .shift)
+            #expect(hint.contains(language.name(in: UIText.language)))
+            #expect(!hint.contains(Language.english.name(in: UIText.language)))
+        }
+        let english = SessionBridge.languageHint(
+            input: .language(.english), switchKey: .shift)
+        #expect(english.contains(Language.english.name(in: UIText.language)))
+        let code = SessionBridge.languageHint(input: .code, switchKey: .capsLock)
+        #expect(code.contains(tr("代码", "Code")))
+        #expect(code.contains("Caps Lock"))
     }
 
     @Test func theEnglishReminderParsesWithItsTime() {

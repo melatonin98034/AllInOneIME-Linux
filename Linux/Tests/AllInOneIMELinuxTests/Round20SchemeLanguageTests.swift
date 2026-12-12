@@ -277,7 +277,7 @@ import Testing
     }
 
     @Test func theLanguageHintNamesTheSwitchKeyInForce() {
-        #expect(SessionBridge.languageHint(switchKey: .shift).contains("Shift"))
-        #expect(SessionBridge.languageHint(switchKey: .capsLock).contains("Caps Lock"))
+        #expect(SessionBridge.languageHint(input: .language(.english), switchKey: .shift).contains("Shift"))
+        #expect(SessionBridge.languageHint(input: .language(.english), switchKey: .capsLock).contains("Caps Lock"))
     }
 }

@@ -23,7 +23,11 @@ func load() -> Config {
     guard FileManager.default.fileExists(atPath: Config.defaultURL.path) else {
         return LinuxConfigAdapt.freshConfig()
     }
-    do { return try Config.load() } catch { fail("the config can't be read: \(error.localizedDescription)") }
+    // Without the engine's supplied `@edit` where an older first save
+    // wrote it down: Settings must not list it as the user's own
+    // (`LinuxConfigAdapt.withoutSuppliedEdit`).
+    do { return LinuxConfigAdapt.withoutSuppliedEdit(try Config.load()) }
+    catch { fail("the config can't be read: \(error.localizedDescription)") }
 }
 
 func change(_ body: (inout Config) throws -> Void) {
@@ -36,7 +40,14 @@ func change(_ body: (inout Config) throws -> Void) {
         if !FileManager.default.fileExists(atPath: Config.defaultURL.path) {
             try LinuxConfigAdapt.freshConfig().writeIfMissing()
         }
-        _ = try Config.change(body)
+        // The supplied `@edit` an older first save wrote down leaves
+        // the file at the next save, whatever the save is for: it is
+        // the engine's, and Settings deleting it only had it supplied
+        // again. A user's own `edit` stands (`withoutSuppliedEdit`).
+        _ = try Config.change { config in
+            try body(&config)
+            config = LinuxConfigAdapt.withoutSuppliedEdit(config)
+        }
     } catch { fail("the config can't be written: \(error.localizedDescription)") }
 }
 
