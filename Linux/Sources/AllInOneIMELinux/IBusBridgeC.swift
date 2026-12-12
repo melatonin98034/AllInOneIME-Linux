@@ -26,6 +26,8 @@ final class AioimeEngineBox {
         client = CBridgeClient(callbacks: callbacks)
         bridge = SessionBridge(client: client)
         bridge.onWake = { callbacks.wake(callbacks.wakeUserdata) }
+        // A new install types Chinese at once (`LinuxFirstConfig`): written before the first key reads the config.
+        LinuxFirstConfig.ensureOnce()
         // The clipboard watch lives in this process (it starts once): ⌃V's history records from here.
         LinuxClipboardHistory.sharedRecorder.start()
         // `@open`'s index is made ready off the key's thread, so its first key already has the apps.

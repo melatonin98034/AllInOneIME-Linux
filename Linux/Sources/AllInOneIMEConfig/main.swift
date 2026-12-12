@@ -48,6 +48,8 @@ import Glibc
 ///   output-languages, candidate-layout, use-selection, action-key, aws-profile,
 ///   removed-candidate-restore, english-word-add, english-word-remove, notion-resolve.
 Platform.current = .linux
+// The settings window may be opened before the first key is typed: the same first config as the engine's.
+LinuxFirstConfig.ensureOnce()
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
