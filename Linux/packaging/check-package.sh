@@ -123,7 +123,8 @@ for f in usr/share/doc/allinoneime/copyright \
          usr/share/doc/allinoneime/licenses/quickjs-LICENSE \
          usr/share/doc/allinoneime/licenses/swift-crypto-LICENSE.txt \
          usr/share/doc/allinoneime/licenses/swift-crypto-NOTICE.txt \
-         usr/share/doc/allinoneime/licenses/swift-crypto-bundled-NOTICE; do
+         usr/share/doc/allinoneime/licenses/swift-crypto-bundled-NOTICE \
+         usr/share/doc/allinoneime/licenses/icu-LICENSE; do
     [ -s "$STAGE/$f" ] || fail "staged package is missing third-party notice: $f"
 done
 

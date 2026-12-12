@@ -185,14 +185,20 @@ Keccak designed by Guido Bertoni, Joan Daemen, Michael Peeters and Gilles Van As
 The implementers have waived all copyright and related or neighboring rights to this code
 under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/).
 BUNDLED
-# ICU, inside the Swift runtime's lib_FoundationICU: the toolchain's own copy of its license, where
-# the toolchain carries one.
+# ICU, inside the Swift runtime's lib_FoundationICU (swift-foundation-icu, built from ICU's own
+# sources): the toolchain's own copy of its license where the toolchain carries one; otherwise the
+# official ICU license kept in this repo (packaging/notices/icu-76.1-LICENSE, the LICENSE file of
+# unicode-org/icu at tag release-76-1), but only when the library carried is that ICU — a toolchain
+# with another ICU stops the build rather than ship a notice for the wrong version.
 ICU_LICENSE="$(find "$(dirname "$SWIFT")/../share" -iname 'LICENSE*' -ipath '*icu*' -print -quit 2>/dev/null || true)"
-if [ -n "$ICU_LICENSE" ]; then
-    install -m 644 "$ICU_LICENSE" "$DOCDIR/licenses/icu-LICENSE"
-else
-    echo "warning: no ICU license found in the Swift toolchain; lib_FoundationICU ships without its own notice" >&2
+if [ -z "$ICU_LICENSE" ]; then
+    ICU_MAJOR="$( (grep -aoE 'icudt[0-9]+' "$SWIFT_LIB/lib_FoundationICU.so" || true) | sort -u | sed -n 's/^icudt//p' | head -1 || true)"
+    [ "$ICU_MAJOR" = "76" ] || {
+        echo "error: lib_FoundationICU carries ICU ${ICU_MAJOR:-unknown}, but packaging/notices has the ICU 76.1 license; add that ICU's LICENSE" >&2
+        exit 1; }
+    ICU_LICENSE="$DIR/notices/icu-76.1-LICENSE"
 fi
+install -m 644 "$ICU_LICENSE" "$DOCDIR/licenses/icu-LICENSE"
 cat > "$DOCDIR/copyright" <<'COPYRIGHT'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: AllInOneIME
@@ -227,7 +233,7 @@ License: BSD-3-Clause for librime itself (licenses/librime-LICENSE); each plugin
 Files: usr/lib/allinoneime/swift/*
 Copyright: the Swift project contributors; ICU (in lib_FoundationICU) by Unicode, Inc. and others
 License: Apache-2.0 WITH Swift-exception (see licenses/swift-LICENSE.txt); ICU under the Unicode
- license (licenses/icu-LICENSE where the toolchain provided it)
+ License V3 and the third-party terms in licenses/icu-LICENSE
 COPYRIGHT
 
 echo "== control =="
