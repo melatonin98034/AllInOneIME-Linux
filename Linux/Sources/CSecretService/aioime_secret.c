@@ -41,6 +41,14 @@ static int fail_message(const char *message, char **error_out) {
     return -1;
 }
 
+/// The item is there but locked (status 2, see the header): kept apart
+/// from "no item" and from other failures so callers never report a
+/// locked key as a missing one.
+static int fail_locked(const char *message, char **error_out) {
+    if (error_out) *error_out = g_strdup(message);
+    return 2;
+}
+
 /// The items under (service, account), secrets not loaded: the caller unrefs each and frees the list.
 /// `unlock` is for the paths that actually read a secret (a read, and a write's snapshot of the
 /// old item): a locked keyring then asks the user to unlock instead of failing the load. Listing
@@ -313,7 +321,9 @@ static gboolean default_collection_ready(char **error_out) {
                 && secret_collection_get_locked(collection))
                 ready = FALSE;
         }
-        g_list_free(collections);
+        /* `secret_service_get_collections` is transfer-full: the list
+         * and each collection in it are the caller's to release. */
+        g_list_free_full(collections, g_object_unref);
     }
     if (!ready && error_out) {
         *error_out = error
@@ -343,7 +353,7 @@ static int write_impl(const char *service, const char *account, const char *secr
     if (old) {
         if (!prompt_allowed && secret_item_get_locked(newest_item(old))) {
             g_list_free_full(old, g_object_unref);
-            return fail_message("the keyring is locked; not prompting to unlock it", error_out);
+            return fail_locked("the keyring is locked; not prompting to unlock it", error_out);
         }
         if (!snapshot_take(newest_item(old), &snap, &error)) {
             g_list_free_full(old, g_object_unref);
@@ -525,8 +535,8 @@ int aioime_secret_read(const char *service, const char *account, char **secret_o
     SecretItem *item = newest_item(items);
     if (secret_item_get_locked(item)) {
         g_list_free_full(items, g_object_unref);
-        return fail_message("the keyring is locked; unlock it in Settings or your keyring app",
-                            error_out);
+        return fail_locked("the keyring is locked; unlock it in Settings or your keyring app",
+                           error_out);
     }
     if (!secret_item_load_secret_sync(item, NULL, &error)) {
         g_list_free_full(items, g_object_unref);

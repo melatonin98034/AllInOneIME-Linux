@@ -17,12 +17,22 @@ extension SettingsSupport {
     /// interface language). `awsProfileNames` is `AIConfig.awsProfiles()`'s names only —
     /// a profile's region and whatever else its file holds never reach the dump — and
     /// `rimeFolder` is `LinuxPaths.rimeUserDir`, shown and opened, never written.
-    public static func inputFieldsDump(_ config: Config, awsProfileNames: [String],
-                                       rimeFolder: String) -> [String: Any] {
+    public static func inputFieldsDump(
+        _ config: Config, awsProfileNames: [String], rimeFolder: String,
+        schemeAvailable: (PinyinScheme) -> Bool = {
+            LinuxSchemeData.missingFiles(for: $0).isEmpty
+        }
+    ) -> [String: Any] {
         [
             "pinyinScheme": config.typedPinyin.rawValue,
+            // `available` is the engine's own answer (`LinuxSchemeData`:
+            // the scheme's data files in the shared or user folder), so
+            // the window blocks exactly what the engine can't type and
+            // stops blocking Wubi/Zhuyin the moment their data arrives.
             "pinyinSchemes": PinyinScheme.allCases.map {
-                ["id": $0.rawValue, "nameZh": $0.name(in: "zh"), "nameEn": $0.name(in: "en")]
+                ["id": $0.rawValue, "nameZh": $0.name(in: "zh"),
+                 "nameEn": $0.name(in: "en"), "available": schemeAvailable($0)]
+                    as [String: Any]
             },
             // "system" where none is picked (`Config.chineseCharacters` nil: the system's
             // languages say, `typedChinese` the ones in force now), so the window can offer

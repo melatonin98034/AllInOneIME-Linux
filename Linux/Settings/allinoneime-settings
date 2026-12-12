@@ -110,9 +110,9 @@ ZH = {
     "Folder (Obsidian or any)": "文件夹（Obsidian 或任意）",
     "Notes folder (local Markdown)": "Notes 文件夹（本地 Markdown）",
     "Try again": "重试",
-    "Wubi 86 and Zhuyin (bopomofo) aren't included in the Linux package yet, so they "
+    "A typing scheme marked unavailable hasn't its data installed yet, so it "
     "can't be picked here; picking one would silently fall back to full pinyin.":
-        "五笔 86 和注音的数据尚未包含在 Linux 安装包中，这里不能选；选了会静默回退到全拼。",
+        "标为不可用的输入方式数据尚未安装，这里不能选；选了会静默回退到全拼。",
     "On": "开", "Off": "关", "Default": "默认",
     "A row inserts": "选中一行即插入", "A suggestion row inserts": "选中建议行即插入",
     "Also run with what follows": "连同后面的内容一起运行",
@@ -237,9 +237,12 @@ OFFERED = ["bedrock", "anthropic", "gemini", "openai"]
 #: the window says what `hosted`/`apple` are instead of showing a bare id as the default.
 PROVIDER_NAMES = {"hosted": "AllInOneIME Cloud", "apple": "Apple Intelligence"}
 
-#: Typing schemes whose Rime data isn't in the Linux package yet: the dump still lists them
-#: (the core's own list), but picking one silently falls back to full pinyin, so the window
-#: marks them unavailable and won't let a save pick one. Drop an id here when its data ships.
+#: Typing schemes whose Rime data wasn't in the Linux package when this
+#: window learned to block them. Availability itself is the engine's
+#: answer, carried in the dump (`available` per scheme, from
+#: `LinuxSchemeData`); this set is only the fallback for a dump from an
+#: older tool that doesn't carry it yet, so Wubi/Zhuyin stop being
+#: blocked the moment their data is in place.
 UNAVAILABLE_SCHEMES = {"wubi86", "bopomofo"}
 SCHEME_NAMES = {"wubi86": "Wubi 86", "bopomofo": "Zhuyin (bopomofo)"}
 
@@ -467,8 +470,15 @@ def normalize_data(raw):
             "error": userdict.get("error"),
         },
         "pinyinScheme": data.get("pinyinScheme") or "full",
-        "pinyinSchemes": [e for e in _list(data.get("pinyinSchemes"))
-                          if isinstance(e, dict) and e.get("id")],
+        # `available` is the engine's word on the scheme's data; kept
+        # only where the dump actually carries a boolean, so an older
+        # dump reads as "not said" (the window's fallback), never as
+        # available by accident.
+        "pinyinSchemes": [
+            dict(e, available=e["available"]) if isinstance(e.get("available"), bool)
+            else {k: v for k, v in e.items() if k != "available"}
+            for e in _list(data.get("pinyinSchemes"))
+            if isinstance(e, dict) and e.get("id")],
         "chineseCharacters": data.get("chineseCharacters") or "system",
         "chineseCharactersEffective": data.get("chineseCharactersEffective") or "simplified",
         "chineseCharactersChoices": [e for e in _list(data.get("chineseCharactersChoices"))
@@ -1175,11 +1185,12 @@ class SettingsWindow(Gtk.Window):
         cgrid.attach(self.characters_combo, 1, 1, 1, 1)
         chinese.pack_start(cgrid, False, False, 0)
         scheme_note = Gtk.Label(
-            label="Wubi 86 and Zhuyin (bopomofo) aren't included in the Linux package "
-                  "yet, so they can't be picked here; picking one would silently fall "
+            label="A typing scheme marked unavailable hasn't its data installed yet, "
+                  "so it can't be picked here; picking one would silently fall "
                   "back to full pinyin.", xalign=0)
         scheme_note.set_line_wrap(True)
         scheme_note.get_style_context().add_class("dim-label")
+        self.scheme_note = scheme_note
         chinese.pack_start(scheme_note, False, False, 0)
         chinese.pack_start(Gtk.Label(label="Fuzzy pinyin", xalign=0), False, False, 0)
         self.fuzzy_checks = {}
@@ -1288,8 +1299,15 @@ class SettingsWindow(Gtk.Window):
         # lists), in the interface language in force.
         self._filling_general = True
         try:
+            unavailable = self.unavailable_schemes()
             self.fill_choice_combo(self.scheme_combo, data["pinyinSchemes"],
-                                   data["pinyinScheme"], unavailable=UNAVAILABLE_SCHEMES)
+                                   data["pinyinScheme"], unavailable=unavailable)
+            scheme_note = getattr(self, "scheme_note", None)
+            if scheme_note is not None:
+                if unavailable:
+                    scheme_note.show()
+                else:
+                    scheme_note.hide()
             self.fill_choice_combo(self.characters_combo, data["chineseCharactersChoices"],
                                    data["chineseCharacters"])
             self.fill_choice_combo(self.candidate_layout_combo, data["candidateLayouts"],
@@ -1370,6 +1388,33 @@ class SettingsWindow(Gtk.Window):
     def on_output_toggled(self, _check):
         self.fill_output_first(self.output_first_combo.get_active_id())
 
+    def unavailable_schemes(self):
+        """The schemes the engine says it can't type yet: the dump's
+        per-scheme `available` (the engine's `LinuxSchemeData` answer),
+        with the old hard-coded pair only where an older dump doesn't
+        carry the field. Data in place therefore unblocks Wubi/Zhuyin
+        here exactly when it unblocks them in the field."""
+        # The legacy pair starts blocked and is unblocked only by the
+        # dump saying its data is there; any other scheme is blocked
+        # only where the dump says so.
+        unavailable = set(UNAVAILABLE_SCHEMES)
+        for entry in self.data.get("pinyinSchemes", []):
+            scheme = entry.get("id")
+            if not scheme:
+                continue
+            if entry.get("available") is False:
+                unavailable.add(scheme)
+            elif entry.get("available") is True:
+                unavailable.discard(scheme)
+        return unavailable
+
+    def scheme_name(self, scheme):
+        for entry in self.data.get("pinyinSchemes", []):
+            if entry.get("id") == scheme:
+                return (entry.get("nameZh" if self.language() == "zh" else "nameEn")
+                        or SCHEME_NAMES.get(scheme, scheme))
+        return SCHEME_NAMES.get(scheme, scheme)
+
     def on_scheme_changed(self, _combo):
         # Zhuyin picked first picks Taiwan's characters, Quick Hong Kong's, as the
         # Mac's Settings does (`SettingsStore.setPinyinScheme`): shown in the
@@ -1378,14 +1423,15 @@ class SettingsWindow(Gtk.Window):
         if getattr(self, "_filling_general", False):
             return
         scheme = self.scheme_combo.get_active_id()
-        if scheme in UNAVAILABLE_SCHEMES and scheme != self.data.get("pinyinScheme"):
-            # Its data isn't in the package; picking it would silently fall back to
-            # full pinyin. Say so and put the saved scheme back. (A config that
-            # already names it keeps showing it, marked unavailable; the save leaves
-            # it untouched until an available scheme is picked.)
-            self.say("{} isn't included in the Linux package yet （此平台不可用）; "
+        if scheme in self.unavailable_schemes() and scheme != self.data.get("pinyinScheme"):
+            # Its data isn't installed (the engine's answer); picking it would
+            # silently fall back to full pinyin. Say so and put the saved scheme
+            # back. (A config that already names it keeps showing it, marked
+            # unavailable; the save leaves it untouched until an available
+            # scheme is picked.)
+            self.say("{} data isn't installed yet （此平台不可用）; "
                      "the saved typing scheme is kept.".format(
-                         SCHEME_NAMES.get(scheme, scheme)), failed=True)
+                         self.scheme_name(scheme)), failed=True)
             self._filling_general = True
             try:
                 self.scheme_combo.set_active_id(self.data.get("pinyinScheme"))
@@ -1472,12 +1518,13 @@ class SettingsWindow(Gtk.Window):
                      failed=True)
             return
         scheme = self.scheme_combo.get_active_id()
-        if scheme in UNAVAILABLE_SCHEMES and scheme != self.data.get("pinyinScheme"):
+        unavailable = self.unavailable_schemes()
+        if scheme in unavailable and scheme != self.data.get("pinyinScheme"):
             # Second line behind `on_scheme_changed`'s revert: never write a scheme
-            # whose data isn't in the package (it would silently fall back).
-            self.say("{} isn't included in the Linux package yet （此平台不可用）; "
+            # whose data isn't installed (it would silently fall back).
+            self.say("{} data isn't installed yet （此平台不可用）; "
                      "choose another typing scheme.".format(
-                         SCHEME_NAMES.get(scheme, scheme)), failed=True)
+                         self.scheme_name(scheme)), failed=True)
             return
         steps = [
             ["trigger", self.trigger_combo.get_active_id()],
@@ -1489,7 +1536,7 @@ class SettingsWindow(Gtk.Window):
         # A saved scheme this platform can't use yet, still picked, is kept exactly
         # as it is: no step writes it (or a fallback) over the config. Picking an
         # available scheme is the change.
-        if scheme not in UNAVAILABLE_SCHEMES:
+        if scheme not in unavailable:
             steps.append(["scheme", scheme])
         steps += [
             ["chinese-characters", self.characters_combo.get_active_id()],
@@ -2063,6 +2110,26 @@ class SettingsWindow(Gtk.Window):
         destination = self.notes_combo.get_active_id()
         if not destination:
             self.say("Choose where notes save first.", failed=True)
+            return
+        # A folder edited on this page is saved whatever the destination
+        # picker says: it used to be silently discarded (and the refresh
+        # put the old path back) unless Folder was the picked
+        # destination. With Notion picked the folder is stored and
+        # Notion stays the destination (the folder step itself selects
+        # Folder, so the destination step after it restores Notion);
+        # with the default or an unavailable destination, editing the
+        # folder is choosing it, as the Mac's folder picker does
+        # (`SettingsStore.setNotesFolder`).
+        folder = self.notes_folder.get_text().strip()
+        saved_folder = (self.data.get("notes", {}).get("folder") or "").strip()
+        if folder != saved_folder:
+            if not folder:
+                self.say("Choose a folder first.", failed=True)
+                return
+            steps = [["notes-folder", folder]]
+            if destination == "notion":
+                steps.append(["notes-destination", "notion"])
+            self.save_steps(steps, page="commands")
             return
         if destination == "notes":
             # The default destination, already in force: notes save to the local

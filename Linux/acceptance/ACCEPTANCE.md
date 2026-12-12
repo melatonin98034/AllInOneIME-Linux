@@ -1775,3 +1775,103 @@ reproduction. Nothing in Core or the macOS shell was touched; the fixes are the 
   external gates as before.
 - Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: bug fixes inside items whose ◐ reasons
   still stand; no item promoted without evidence.
+
+## Round 17 — install-test regression tails (6 problems from the round-16 review)
+
+The owner approved fixing all six tails the read-only regression review of
+round 16 found. Nothing in Core or the macOS shell was touched; PR #1 stays
+draft and unmerged.
+
+- **Tests**: `swift test` **278/278** in 32 suites (271 baseline + 7 net new:
+  locked-keyring panel wording, right-Ctrl tap/shortcut silence, and five
+  deployment-hold cases — English app, field switched to English, timeout
+  escape on the next key, timeout escape on the timer, held letters composing
+  when deployment lands). Settings Python suite **38/38** (34 baseline + 4:
+  engine-available Wubi/Zhuyin can be picked and saved, and the Notes folder
+  edit survives saving under the default, Notion, and an unavailable
+  destination). One full Swift run first reported the pre-existing recorder
+  signal-mask test failing under parallel load; it passed in isolation and
+  the full suite then passed whole twice — recorded, not hidden.
+- **Package**: rebuilt `allinoneime_0.7.7_amd64.deb`, **69,462,416 bytes**,
+  SHA-256 `e9f0af8a333a600ac208808746cc844e4cbfd1248d63efa8dfbb0c78e0e20ed6`,
+  `check-package` ok on the staged tree and the built package. Clean-installed
+  on this VM (no package present at the start), then reinstalled after the
+  timeout change below, and finally purge/reinstall-verified. The desktop
+  evidence below is Xvfb + openbox + IBus + mousepad with an isolated HOME/XDG
+  tree and a throwaway keyring; the user's keyrings were not touched.
+
+1. **Locked keyring no longer misreported as no key.** The C secret layer now
+   returns a distinct locked status (2) for a saved item in a locked
+   collection, on both the read path and the no-prompt write path; the Swift
+   store remembers which providers are locked, and the panel line rewrites
+   only that provider's missing-key wording. Desktop: fake OpenAI key saved,
+   login collection locked over D-Bus (`locked=True`, `key status` still
+   truthfully "set"), engine restarted, `@improve` panel shows "⚠︎ The keyring
+   is locked, so the OpenAI-compatible API API key can't be read: unlock the
+   keyring in Settings or your keyring app, then retry" (`round17-14`), and no
+   request reached the stub. Unit test covers English, Chinese, and another
+   provider's genuinely missing key staying unrewritten.
+2. **Deployment hold follows the field's actual language and always
+   escapes.** Held letters are kept per field, replayed into the composition
+   when deployment lands, editable with Backspace/Escape meanwhile, and
+   escape as typed at a 60-second timeout (timer or next key), after which
+   letters pass through until deployment lands. Whether to hold at all is
+   decided by the field's recorded input on a redeploy, or Core's
+   `startingInput` (learned/profile/default) on a cold field — not merely a
+   Chinese default. The timeout started at 20 s; the first packaged Quick
+   cold start on this VM took ~32 s to deploy and the held `ab` escaped as
+   English mid-deployment, so it was raised to 60 s and the package rebuilt.
+   Final package: Quick cold start (`scheme quick5`, fresh Rime folder, `ab`
+   typed at once) shows "Loading the dictionaries, one moment" with the field
+   empty (`round17-15`), deployment lands ~31 s later, and Space replays the
+   held letters and commits 明 — clipboard readback 明 (`round17-18`).
+   Full-pinyin cold `nihao` likewise held, then 你好 committed after
+   deployment (clipboard readback 你好）. English-app, switched-to-English,
+   stall-escape, and compose-on-landing cases are unit-tested above.
+3. **Voice-unavailable notice behaves.** It now appears only after right
+   Ctrl is held alone for the dictation arm delay (0.45 s), is cancelled by a
+   tap, another modifier, or any joining key, and dismisses itself after
+   4 s, restoring whatever the auxiliary line held. Desktop with voice on and
+   no voice package: tap shows nothing (`round17-05`), hold shows "Dictation
+   unavailable: the voice package (allinoneime-voice) isn't installed"
+   (`round17-06`), and five seconds later the line is gone (`round17-07`).
+4. **Wubi/Zhuyin availability follows the engine.** The settings dump now
+   carries each scheme's `available` from `LinuxSchemeData.missingFiles`
+   (the engine's own shared/user-folder answer); Settings blocks only what
+   the dump says is unavailable, keeping the old hard-coded pair solely as a
+   fallback for dumps that don't say. Desktop: dump first reports
+   `bopomofo=False, wubi86=False`; with the schemes' data files present in
+   the user Rime folder the same dump reports both `True`; removing them
+   restores `False`. (Placeholder files prove the availability wiring, not
+   Wubi/Zhuyin typing — real data still isn't in the package.) The Python
+   suite proves an engine-available scheme can be picked and saved.
+5. **`@note` folder edits survive saving.** Saving the Notes page with an
+   edited folder now stores it: under Notion it saves `notes-folder` then
+   re-asserts `notes-destination notion` (the folder command alone would
+   switch the destination), and under the default/unavailable destination
+   the edit is taken as choosing the folder, as the Mac does. Verified by
+   the Python suite and by running the exact CLI sequence the window sends:
+   dump goes from `{destination: notion, folder: ""}` to
+   `{destination: notion, folder: /tmp/aioime-round17/notes-edited}`.
+6. **libsecret leak fixed.** `secret_service_get_collections` is
+   transfer-full; `default_collection_ready` now frees the list with
+   `g_list_free_full(collections, g_object_unref)` instead of leaking every
+   collection object. This is verified by the API's ownership contract and
+   code inspection; no valgrind/ASan run was available on this VM, so no
+   runtime leak measurement is claimed.
+
+- **`@improve` end to end** (stub, as before — a real cloud provider remains
+  unverified without the owner's key): stub log `model: stub-1`,
+  `stream: true`, `authorization_present: true`, 14 messages; first version
+  commits, clipboard readback 今天天气晴朗，正是出门走走的好时候。
+  character-for-character (`round17-11/12`).
+- **Uninstall residue**: `dpkg -r` removes 133/146 listed paths; the 13
+  remaining are 12 shared directories plus the reminders conffile;
+  `dpkg -P` removes the conffile; the final package was then reinstalled
+  clean and reports `install ok installed`.
+- **Not verified here**: a real microphone, a real cloud provider/CLI
+  sign-in, real Wubi/Zhuyin data typing, Wayland/GNOME on a real compositor,
+  and a runtime leak measurement — the same external gates as before, plus
+  the placeholder-data limit stated in item 4.
+- Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: bug fixes inside items
+  whose ◐ reasons still stand; no item promoted without evidence.

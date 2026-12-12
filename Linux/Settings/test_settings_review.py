@@ -637,12 +637,49 @@ class UnavailableSchemeTest(unittest.TestCase):
         self.assertEqual(len(window.saved), 1)
         self.assertNotIn("scheme", [s[0] for s in window.saved[0]])
 
+    def test_engine_available_schemes_can_be_picked_and_saved(self):
+        # The dump carries the engine's availability: once Wubi/Zhuyin
+        # data is in place, Settings must not keep blocking them from a
+        # hard-coded list.
+        schemes = [dict(entry, available=True) for entry in self.SCHEMES]
+        window = bare_window()
+        window.data["uiLanguage"] = "en"
+        window.data["pinyinScheme"] = "full"
+        window.data["pinyinSchemes"] = schemes
+        combo = ComboBoxText()
+        window.fill_choice_combo(combo, schemes, "full",
+                                 unavailable=window.unavailable_schemes())
+        self.assertNotIn("unavailable", dict(combo.rows)["wubi86"])
+        self.assertNotIn("unavailable", dict(combo.rows)["bopomofo"])
+
+        window.scheme_combo = ComboBoxText()
+        for entry in schemes:
+            window.scheme_combo.append(entry["id"], entry["nameEn"])
+        window.scheme_combo.set_active_id("wubi86")
+        window.characters_combo = ComboBoxText()
+        window.characters_combo.append("system", "system")
+        window.characters_combo.set_active_id("system")
+        window.on_scheme_changed(None)
+        self.assertEqual(window.scheme_combo.get_active_id(), "wubi86")
+
+        save_window = self.general_window("full", "bopomofo")
+        save_window.data["pinyinSchemes"] = schemes
+        save_window.on_save_general(None)
+        self.assertEqual(len(save_window.saved), 1)
+        self.assertIn(["scheme", "bopomofo"], save_window.saved[0])
+
 
 class NotesDestinationTest(unittest.TestCase):
-    def window_with_notes(self, destination):
+    def window_with_notes(self, destination, folder=""):
         window = bare_window()
+        window.data["notes"]["destination"] = destination
+        window.data["notes"]["folder"] = folder
         window.notes_combo = ComboBoxText()
         window.fill_notes_destination(destination)
+        window.notes_folder = Entry()
+        window.notes_folder.set_text(folder)
+        window.saved = []
+        window.save_steps = lambda steps, **kw: window.saved.append(steps)
         return window
 
     def test_default_shows_local_markdown_folder(self):  # #8
@@ -668,11 +705,28 @@ class NotesDestinationTest(unittest.TestCase):
 
     def test_saving_default_writes_nothing_and_says_where(self):  # #8
         window = self.window_with_notes("notes")
-        window.saved = []
-        window.save_steps = lambda steps, **kw: window.saved.append(steps)
         window.on_save_notes(None)
         self.assertEqual(window.saved, [])
         self.assertIn("local Notes folder", window.messages[-1][0])
+
+    def test_folder_edit_is_not_discarded_by_the_default_destination(self):
+        window = self.window_with_notes("notes", folder="/old")
+        window.notes_folder.set_text("/new")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [[["notes-folder", "/new"]]])
+
+    def test_folder_edit_is_kept_with_notion_selected(self):
+        window = self.window_with_notes("notion", folder="/old")
+        window.notes_folder.set_text("/new")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [[["notes-folder", "/new"],
+                                          ["notes-destination", "notion"]]])
+
+    def test_folder_edit_is_not_discarded_by_an_unavailable_destination(self):
+        window = self.window_with_notes("icloud", folder="/old")
+        window.notes_folder.set_text("/new")
+        window.on_save_notes(None)
+        self.assertEqual(window.saved, [[["notes-folder", "/new"]]])
 
 
 class ProviderDisplayTest(unittest.TestCase):
@@ -716,8 +770,8 @@ class ProviderDisplayTest(unittest.TestCase):
 class NewCopyTranslationTest(unittest.TestCase):
     def test_new_static_copy_has_chinese(self):
         for text in ("Notes folder (local Markdown)", "Try again",
-                     "Wubi 86 and Zhuyin (bopomofo) aren't included in the Linux "
-                     "package yet, so they can't be picked here; picking one would "
+                     "A typing scheme marked unavailable hasn't its data installed yet, "
+                     "so it can't be picked here; picking one would "
                      "silently fall back to full pinyin."):
             self.assertIn(text, settings.ZH)
 

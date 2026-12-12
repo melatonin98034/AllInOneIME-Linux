@@ -88,6 +88,30 @@ import Testing
         #expect(LinuxPanelLine.compose(model, keyHints: false)?.contains("No API key") == true)
     }
 
+    @Test func aLockedKeyringIsNotReportedAsNoKey() {
+        let english = PanelModel(
+            status: .error("No API key for the Claude API: add one in the settings"))
+        let line = LinuxPanelLine.compose(english, keyHints: false,
+                                          lockedProviders: [.anthropic]) ?? ""
+        #expect(line.contains("keyring is locked"))
+        #expect(line.contains("unlock"))
+        #expect(!line.contains("No API key"))
+
+        let chinese = PanelModel(
+            status: .error("兼容 OpenAI 的服务 还没有 API key：在设置里添上"))
+        let chineseLine = LinuxPanelLine.compose(chinese, keyHints: false,
+                                                 lockedProviders: [.openai]) ?? ""
+        #expect(chineseLine.contains("钥匙串被锁定"))
+        #expect(chineseLine.contains("解锁"))
+        #expect(!chineseLine.contains("还没有 API key"))
+
+        // Another provider's locked key doesn't rewrite this provider's
+        // genuinely missing key.
+        #expect(LinuxPanelLine.compose(english, keyHints: false,
+                                       lockedProviders: [.gemini])?
+            .contains("No API key") == true)
+    }
+
     // MARK: 2. A corrupt config is said, with its path
 
     @Test func aCorruptConfigIsReportedAndRecoversWhenFixed() throws {
@@ -120,10 +144,54 @@ import Testing
         config.voiceInput = true
         let box = LockedBox(config)
         let (bridge, client) = makeBridge(config: box) { $0.voiceSupported = { false } }
+        bridge.voiceNoticeDelay = 0.01
+        bridge.voiceNoticeLifetime = 0.03
         bridge.focusIn()
         press(bridge, 0xFFE4, typed: "")  // right Ctrl down
+        // A tap / shortcut modifier doesn't nag at once: the notice is
+        // for a hold, as dictation itself would start.
+        #expect(!(client.auxiliary?.text.contains("Dictation unavailable") ?? false))
+        // Poll rather than sleep once: the timers run on a global queue
+        // beside the suite's other tests.
+        for _ in 0..<100 where client.auxiliary?.visible != true
+            || !(client.auxiliary?.text.contains("Dictation unavailable") == true
+                 || client.auxiliary?.text.contains("语音输入不可用") == true) {
+            Thread.sleep(forTimeInterval: 0.01)
+            bridge.pump()
+        }
         let line = client.auxiliary?.text ?? ""
         #expect(line.contains("Dictation unavailable") || line.contains("语音输入不可用"))
+        #expect(client.auxiliary?.visible == true)
+        // And it doesn't stay forever.
+        for _ in 0..<100 where client.auxiliary?.visible == true {
+            Thread.sleep(forTimeInterval: 0.01)
+            bridge.pump()
+        }
+        #expect(client.auxiliary?.visible == false)
+    }
+
+    @Test func aRightCtrlTapOrShortcutDoesNotShowTheVoiceNotice() {
+        var config = chineseConfig()
+        config.voiceInput = true
+        let box = LockedBox(config)
+        let (bridge, client) = makeBridge(config: box) { $0.voiceSupported = { false } }
+        bridge.voiceNoticeDelay = 0.01
+        bridge.focusIn()
+        press(bridge, 0xFFE4, typed: "")
+        bridge.key(keyval: 0xFFE4, keycode: 0,
+                   state: IBusKeyMapping.controlMask | IBusKeyMapping.releaseMask,
+                   characters: "")
+        Thread.sleep(forTimeInterval: 0.03)
+        bridge.pump()
+        #expect(!(client.auxiliary?.text.contains("Dictation unavailable") ?? false))
+
+        // Ctrl joined by another key is a shortcut, not a dictation hold.
+        press(bridge, 0xFFE4, typed: "")
+        bridge.key(keyval: 0x63, keycode: 0, state: IBusKeyMapping.controlMask,
+                   characters: "c")
+        Thread.sleep(forTimeInterval: 0.03)
+        bridge.pump()
+        #expect(!(client.auxiliary?.text.contains("Dictation unavailable") ?? false))
     }
 
     @Test func theVoiceKeySaysNothingWhereVoiceIsOff() {
@@ -197,6 +265,85 @@ import Testing
         // Not taken by the shell's loading hold: the letter is the app's,
         // as English typing during deployment always was.
         #expect(!press(bridge, 0x6E, typed: "n"))
+    }
+
+    @Test func anEnglishAppIsNotHeldByTheChineseDefaultWhileDeploying() {
+        var config = chineseConfig()  // default Chinese everywhere else
+        config.appProfiles["com.example.editor"] = AppProfile(inputLanguage: .english)
+        let box = LockedBox(config)
+        let (bridge, _) = makeBridge(config: box) { $0.levelOne = { .starting } }
+        bridge.focusIn(app: "com.example.editor")
+        #expect(!press(bridge, 0x6E, typed: "n"))
+    }
+
+    @Test func aFieldSwitchedToEnglishIsNotHeldWhenRedeploying() {
+        let box = LockedBox(chineseConfig())
+        let starting = LockedBox(false)
+        let engine = StandInEngine()
+        let (bridge, _) = makeBridge(config: box) { services in
+            services.levelOne = {
+                starting.withLock { $0 } ? .starting : .engine(engine)
+            }
+        }
+        bridge.focusIn()
+        // Shift tap: this field is English now, whatever the default is.
+        bridge.key(keyval: 0xFFE1, keycode: 0, state: 0, characters: "")
+        bridge.key(keyval: 0xFFE1, keycode: 0,
+                   state: IBusKeyMapping.shiftMask | IBusKeyMapping.releaseMask,
+                   characters: "")
+        #expect(bridge.session.composer.inputLanguage == .english)
+        starting.withLock { $0 = true }
+        #expect(!press(bridge, 0x6E, typed: "n"))
+    }
+
+    @Test func heldLettersEscapeWhenDeploymentStalls() {
+        let box = LockedBox(chineseConfig())
+        let (bridge, client) = makeBridge(config: box) { $0.levelOne = { .starting } }
+        bridge.loadingHoldTimeout = 10
+        var now: TimeInterval = 100
+        bridge.loadingNow = { now }
+        bridge.focusIn()
+        #expect(press(bridge, 0x6E, typed: "n"))
+        #expect(client.commits.isEmpty)
+        now = 111
+        // The next letter after the timeout puts the held letters in as
+        // typed instead of eating them forever, and later letters pass
+        // through while this deployment is still stalled.
+        #expect(press(bridge, 0x69, typed: "i"))
+        #expect(client.commits == ["ni"])
+        #expect(!press(bridge, 0x68, typed: "h"))
+        #expect(client.commits == ["ni"])
+    }
+
+    @Test func heldLettersEscapeOnTheTimerWithoutAnotherKey() {
+        let box = LockedBox(chineseConfig())
+        let (bridge, client) = makeBridge(config: box) { $0.levelOne = { .starting } }
+        bridge.loadingHoldTimeout = 0.02
+        bridge.focusIn()
+        #expect(press(bridge, 0x6E, typed: "n"))
+        for _ in 0..<100 where client.commits.isEmpty {
+            Thread.sleep(forTimeInterval: 0.01)
+            bridge.pump()
+        }
+        #expect(client.commits == ["n"])
+        #expect(!press(bridge, 0x69, typed: "i"))
+    }
+
+    @Test func heldLettersComposeWhenDeploymentLands() {
+        let box = LockedBox(chineseConfig())
+        let starting = LockedBox(true)
+        let engine = StandInEngine()
+        let (bridge, client) = makeBridge(config: box) { services in
+            services.levelOne = {
+                starting.withLock { $0 } ? .starting : .engine(engine)
+            }
+        }
+        bridge.focusIn()
+        #expect(press(bridge, 0x6E, typed: "n"))
+        starting.withLock { $0 = false }
+        #expect(press(bridge, 0x69, typed: "i"))
+        #expect(engine.input == "ni")
+        #expect(client.commits.isEmpty)
     }
 
     // MARK: 8. `@note`'s default is the local folder, in name and in fact

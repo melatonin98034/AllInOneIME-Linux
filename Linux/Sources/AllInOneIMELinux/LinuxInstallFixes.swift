@@ -44,9 +44,15 @@ public enum LinuxConfigAdapt {
 /// "Space retry" with no reason anywhere. The status shows whether or
 /// not key hints are on: turning hints off must not silence failures.
 public enum LinuxPanelLine {
-    public static func compose(_ model: PanelModel, keyHints: Bool) -> String? {
+    public static func compose(_ model: PanelModel, keyHints: Bool,
+                               lockedProviders: Set<Provider>? = nil)
+        -> String? {
         var parts: [String] = []
-        if let status = statusText(model.status) { parts.append(status) }
+        if let status = statusText(model.status,
+                                   lockedProviders: lockedProviders
+                                       ?? SecretService.lockedProviders()) {
+            parts.append(status)
+        }
         if keyHints, !model.footer.isEmpty {
             let footer = linuxWording(model.footer)
             parts.append(model.detail.map { "\(footer) · \($0)" } ?? footer)
@@ -61,7 +67,8 @@ public enum LinuxPanelLine {
     }
 
     /// The status as words, an error marked as the Mac marks it.
-    static func statusText(_ status: PanelModel.Status) -> String? {
+    static func statusText(_ status: PanelModel.Status,
+                           lockedProviders: Set<Provider> = []) -> String? {
         switch status {
         case .none: return nil
         case let .loading(text), let .hint(text): return text
@@ -72,8 +79,33 @@ public enum LinuxPanelLine {
             // lines joined, never dropped past the first.
             let joined = text.split(whereSeparator: \.isNewline)
                 .joined(separator: " ")
-            return "⚠︎ " + linuxWording(joined)
+            return "⚠︎ " + linuxWording(lockedKeyringWording(joined,
+                                                             lockedProviders: lockedProviders))
         }
+    }
+
+    /// The core's missing-key error, said truthfully where the key is
+    /// saved but the keyring is locked (`SecretService.lockedProviders`:
+    /// the read behind the request found it there and couldn't read
+    /// it). Only that provider's exact missing-key words, in either
+    /// interface language, are rewritten; a genuinely missing key and
+    /// every other error stand as they are.
+    static func lockedKeyringWording(_ text: String,
+                                     lockedProviders: Set<Provider>) -> String {
+        for provider in lockedProviders {
+            let englishName = provider == .hosted
+                ? "AllInOneIME Cloud (sign in)" : provider.displayName
+            if text == "No API key for the \(englishName): add one in the settings" {
+                return "The keyring is locked, so the \(englishName) API key can't be read: "
+                    + "unlock the keyring in Settings or your keyring app, then retry"
+            }
+            let chineseName = provider == .openai ? "兼容 OpenAI 的服务" : englishName
+            if text == "\(chineseName) 还没有 API key：在设置里添上" {
+                return "钥匙串被锁定，读不到\(chineseName) 的 API key："
+                    + "请在设置或钥匙串应用里解锁后重试"
+            }
+        }
+        return text
     }
 
     /// Core text that names the Mac, said for this platform instead. The
@@ -147,6 +179,14 @@ public enum LinuxEngineNotices {
     /// swallowed rather than put in as English (the core's own words).
     public static var loadingDictionaries: String {
         tr("词库准备中，稍候可用", "Loading the dictionaries, one moment")
+    }
+
+    /// Deployment stalled past the hold's timeout: the held letters
+    /// went in as typed rather than being eaten, and later letters
+    /// pass through until the dictionaries land.
+    public static var dictionariesStillLoading: String {
+        tr("词库还在准备中，刚才的字母已按原样输入；之后打的字母会直接进字段",
+           "The dictionaries are still loading, so those letters were entered as typed; further letters go straight into the field")
     }
 
     /// The config file couldn't be read: where it is, so it can be
