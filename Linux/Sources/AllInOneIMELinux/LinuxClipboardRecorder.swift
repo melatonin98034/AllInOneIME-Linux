@@ -37,11 +37,11 @@ public final class LinuxClipboardRecorder: @unchecked Sendable {
     private var running = false
 
     public init(store: ClipboardHistoryStore,
-                read: @escaping @Sendable () -> ClipboardRead<String> = { LinuxClipboard.readTextUnchecked() },
-                readImage: @escaping @Sendable () -> ClipboardRead<Data> = { LinuxClipboard.readImageUnchecked() },
-                targets: @escaping @Sendable () -> [String]? = { LinuxClipboard.targets() },
+                read: @escaping @Sendable () -> ClipboardRead<String> = { LinuxClipboard.readTextUnchecked(polling: true) },
+                readImage: @escaping @Sendable () -> ClipboardRead<Data> = { LinuxClipboard.readImageUnchecked(polling: true) },
+                targets: @escaping @Sendable () -> [String]? = { LinuxClipboard.targets(polling: true) },
                 canRead: @escaping @Sendable () -> Bool = {
-                    LinuxClipboard.canRead && LinuxClipboard.canListTargets
+                    LinuxClipboard.canPoll
                 },
                 loadConfig: @escaping @Sendable () -> Config = { LinuxConfigCache.shared.load() },
                 now: @escaping @Sendable () -> Date = { Date() }) {

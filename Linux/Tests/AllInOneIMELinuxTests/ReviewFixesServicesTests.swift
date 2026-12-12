@@ -211,10 +211,44 @@ import Testing
         let systemdDir = folder.appendingPathComponent("systemd", isDirectory: true)
         let scheduler = LinuxReminderScheduler(store: store, systemdDir: systemdDir,
                                                systemdAvailable: { true }, toolPath: "/bin/true",
-                                               notify: { _ in })
+                                               notify: { _ in }, systemctl: { _ in true })
         #expect(scheduler.armAllPendingAndWait())
         #expect(FileManager.default.fileExists(
             atPath: systemdDir.appendingPathComponent("allinoneime-reminder-\(stored.id).timer").path))
+    }
+
+    @Test func theDaemonFiresOverdueRemindersBeforeStandingDown() throws {
+        let folder = tempFolder("reminders-overdue")
+        let store = LinuxReminderStore(file: folder.appendingPathComponent("reminders.json"))
+        let overdue = store.add(timedDraft("交报告", due: Date().addingTimeInterval(-600)))
+        let later = store.add(timedDraft("开会", due: Date().addingTimeInterval(3600)))
+        let notified = Locked(initialState: [String]())
+        let systemdDir = folder.appendingPathComponent("systemd", isDirectory: true)
+        let scheduler = LinuxReminderScheduler(store: store, systemdDir: systemdDir,
+                                               systemdAvailable: { true }, toolPath: "/bin/true",
+                                               notify: { content in notified.withLock { $0.append(content.title) } },
+                                               systemctl: { _ in true })
+        #expect(scheduler.armAllPendingAndWait())
+        // The overdue one is shown now: a timer set in the past would never elapse.
+        #expect(notified.withLock { $0 } == ["交报告"])
+        #expect(store.reminder(id: overdue.id)?.fired != nil)
+        #expect(!FileManager.default.fileExists(
+            atPath: systemdDir.appendingPathComponent("allinoneime-reminder-\(overdue.id).timer").path))
+        // The later one gets its timer.
+        #expect(FileManager.default.fileExists(
+            atPath: systemdDir.appendingPathComponent("allinoneime-reminder-\(later.id).timer").path))
+    }
+
+    @Test func theWatcherStaysWhenATimerCannotBeArmed() throws {
+        let folder = tempFolder("reminders-armfail")
+        let store = LinuxReminderStore(file: folder.appendingPathComponent("reminders.json"))
+        _ = store.add(timedDraft("开会", due: Date().addingTimeInterval(3600)))
+        // systemctl fails: no timer is enabled, so the daemon must keep watching.
+        let scheduler = LinuxReminderScheduler(store: store,
+                                               systemdDir: folder.appendingPathComponent("systemd", isDirectory: true),
+                                               systemdAvailable: { true }, toolPath: "/bin/true",
+                                               notify: { _ in }, systemctl: { _ in false })
+        #expect(!scheduler.armAllPendingAndWait())
     }
 
     // MARK: Agent monitor (#39) and tools (#40)

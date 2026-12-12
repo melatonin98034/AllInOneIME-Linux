@@ -1,3 +1,6 @@
+# Build output (SwiftPM's tree and the engine's): never source.
+.build/
+IBus/build/
 # Python bytecode from the settings window's scripts, and run logs: never source.
 __pycache__/
 *.pyc

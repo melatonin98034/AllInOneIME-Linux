@@ -26,10 +26,11 @@ func remindFire(_ id: String) {
 /// few seconds and fires what is due (`LinuxReminderScheduler.fireDue`). Runs until the session ends
 /// it; started by the install's autostart entry, as it is started here by hand for a test.
 func reminderDaemon() -> Never {
-    // Where a systemd user manager answers, its timers are the alarm: arm any
-    // reminder that has no timer yet (added in a session without one), waited
-    // for, and stand down instead of polling every 5 s in every session beside
-    // the timers. Only a session with no user manager keeps the watcher.
+    // Where a systemd user manager answers, its timers are the alarm: fire what is
+    // already due, arm any reminder that has no timer yet (added in a session
+    // without one), waited for, and stand down instead of polling every 5 s in
+    // every session beside the timers. A session with no user manager, or one
+    // where a timer couldn't be armed, keeps the watcher.
     if LinuxReminderScheduler.shared.armAllPendingAndWait() {
         FileHandle.standardError.write(Data(
             "allinoneime-config: systemd user timers handle reminders; watcher standing down\n".utf8))

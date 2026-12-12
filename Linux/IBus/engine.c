@@ -320,12 +320,16 @@ static void cb_preedit(void *userdata, const char *text, int32_t cursor, int32_t
             ibus_text_append_attribute(preedit, IBUS_ATTR_TYPE_UNDERLINE, IBUS_ATTR_UNDERLINE_SINGLE, 0, -1);
     }
     engine->ghost_shown = ghost && visible && text && text[0];
-    /* The ghost is a suggestion the user never accepted: `IBUS_ENGINE_PREEDIT_CLEAR`, so a client
-     * that settles its composition as the field loses focus (Firefox, Chromium) clears it instead
-     * of committing it into the field. The panel's own preedit keeps the committing mode it had. */
+    /* Every preedit is `IBUS_ENGINE_PREEDIT_CLEAR`, the mode `ibus_engine_update_preedit_text`
+     * always used: a client that settles its composition as the field loses focus or is reset
+     * (GTK, Firefox, Chromium, and ibus-daemon on focus-out) then clears it instead of committing
+     * it into the field. The ghost is a suggestion the user never accepted, and the panel's
+     * preedit is a prompt and its input ("filter › abc") or a draft the core keeps and shows
+     * again on return: committing either would put text in the field the user never chose, or
+     * put it there twice. The bridge commits what should land, itself. */
     ibus_engine_update_preedit_text_with_mode(IBUS_ENGINE(engine), preedit,
                                               cursor > 0 ? (guint)cursor : 0, visible != 0,
-                                              ghost ? IBUS_ENGINE_PREEDIT_CLEAR : IBUS_ENGINE_PREEDIT_COMMIT);
+                                              IBUS_ENGINE_PREEDIT_CLEAR);
 }
 
 static void cb_candidates(void *userdata, const char *const *texts, const char *const *comments, int32_t count,

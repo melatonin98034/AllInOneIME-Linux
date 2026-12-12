@@ -200,8 +200,10 @@ import Testing
                         "cursor_up = aioime_cursor_up", "cursor_down = aioime_cursor_down"] {
             #expect(engine.contains(handler), "engine.c does not wire \(handler)")
         }
-        // [14] The ghost goes in as a clearing preedit, and is taken down before focus-out/reset.
-        #expect(engine.contains("ghost ? IBUS_ENGINE_PREEDIT_CLEAR : IBUS_ENGINE_PREEDIT_COMMIT"))
+        // [14] The ghost (and every other preedit: a prompt, a kept draft) goes in as a clearing
+        // preedit, so no client commits it into the field on focus-out or reset.
+        #expect(engine.contains("IBUS_ENGINE_PREEDIT_CLEAR);"))
+        #expect(!engine.contains("IBUS_ENGINE_PREEDIT_COMMIT"))
         #expect(engine.contains("aioime_clear_ghost(engine);"))
         // [27] A Wayland session trusts the active window only with its focused state.
         #expect(engine.contains("WAYLAND_DISPLAY"))

@@ -92,8 +92,12 @@ fi
 # 2. DT_NEEDED only the system libraries the Depends line names;
 # 3. no AVX-512 instructions (%zmm registers / EVEX-only mnemonics in the disassembly) — the
 #    binary must run on CPUs without AVX-512 instead of dying with SIGILL.
-if readelf -d "$VOICEDIR/whisper-cli" | grep -iE 'rpath|runpath' | grep -qE "$HOME|whisper-build|/home/"; then
-    readelf -d "$VOICEDIR/whisper-cli" | grep -iE 'rpath|runpath' >&2
+# Each tool's output is taken whole before it is searched: with `pipefail`, `tool | grep -q`
+# is false exactly when grep finds a match early and the tool dies of SIGPIPE, which would pass
+# the very binary the check is for.
+runpaths="$(readelf -d "$VOICEDIR/whisper-cli" | grep -iE 'rpath|runpath' || true)"
+if [ -n "$runpaths" ] && printf '%s\n' "$runpaths" | grep -qE "$HOME|whisper-build|/home/"; then
+    printf '%s\n' "$runpaths" >&2
     echo "error: whisper-cli carries a build-machine RUNPATH; rebuild with BUILD_SHARED_LIBS=OFF" >&2
     exit 1
 fi
@@ -104,13 +108,18 @@ for lib in $needed; do
         *) echo "error: whisper-cli needs $lib, which the package Depends does not name" >&2; exit 1 ;;
     esac
 done
-if objdump -d "$VOICEDIR/whisper-cli" | grep -qE '%zmm|%k[0-7][,)]'; then
+DISASM="$(mktemp)"
+trap 'rm -rf "$STAGE" "$LDD_OUT" "$OUT/.tmp" "$DISASM"' EXIT
+objdump -d "$VOICEDIR/whisper-cli" > "$DISASM"
+if grep -qE '%zmm|%k[0-7][,)]' "$DISASM"; then
+    rm -f "$DISASM"
     echo "error: whisper-cli contains AVX-512 instructions (a -march=native build);" >&2
     echo "rebuild portable: cmake -B build-portable -DGGML_NATIVE=OFF -DGGML_AVX512=OFF" >&2
     echo "  -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF" >&2
     echo "  -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF -DGGML_AMX_BF16=OFF -DBUILD_SHARED_LIBS=OFF" >&2
     exit 1
 fi
+rm -f "$DISASM"
 echo "whisper-cli portability ok: no build RUNPATH, DT_NEEDED within Depends, no AVX-512"
 # The small model is ~488 MB; anything far outside 400–600 MB is the wrong file (e.g. ggml-base.bin).
 # (The hash above is the real check; this catches a mis-pinned hash for a wrong-sized file early.)
