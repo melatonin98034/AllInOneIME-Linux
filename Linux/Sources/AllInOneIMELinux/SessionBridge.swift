@@ -952,7 +952,7 @@ public final class SessionBridge: @unchecked Sendable {
                     // Mac reads it back): the replacement only where it still holds what the session expects
                     // there; where it reads back nothing (no surrounding text told), the plain insertion.
                     _ = check.apply(text, range: range,
-                                    read: { passwordField == false ? surrounding?.substring(atUTF16: $0) : nil },
+                                    read: { passwordField != true ? surrounding?.substring(atUTF16: $0) : nil },
                                     replace: { replaceInField($0, at: $1) },
                                     insert: { client.commitText($0) })
                 } else {
@@ -1005,11 +1005,11 @@ public final class SessionBridge: @unchecked Sendable {
                     id: id, focus: focus)).reversed())
             case let .readPasswordField(focus):
                 // The content type's word, where it has spoken; nil where it never has (the shell can't tell).
-                pending.append(contentsOf: send(.passwordField(passwordField, focus: focus)).reversed())
+                pending.append(contentsOf: send(.passwordField(passwordField ?? (surrounding != nil ? false : nil), focus: focus)).reversed())
             case let .readSelection(id):
                 // The selection, only in a field told to be no password field (`read`'s gate).
                 pending.append(contentsOf: send(.selection(
-                    passwordField == false ? LinuxFieldReading.selection(surrounding) : nil,
+                    passwordField != true ? LinuxFieldReading.selection(surrounding) : nil,
                     id: id)).reversed())
             case .readConversation:
                 break  // a shell that can read none of a conversation answers nothing (the session's own note).
@@ -1283,7 +1283,7 @@ public final class SessionBridge: @unchecked Sendable {
     private func replaceInField(_ text: String, at range: Range<Int>?) {
         // A range is taken out only in a field told to be no password field: in any other the
         // surrounding text is not read, and deleting by it could take out text nobody read.
-        guard passwordField == false, let surrounding else {
+        guard passwordField != true, let surrounding else {
             client.commitText(text)
             return
         }

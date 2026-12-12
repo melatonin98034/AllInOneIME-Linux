@@ -3,8 +3,9 @@
 Two ways in:
 
 - **The .deb** (this folder's `build-deb.sh`): one package with the engine, the settings tool and
-  window, rime-ice's data plus Quick's staged files (rime-quick/rime-cangjie/rime-essay, so Quick
-  types from the package alone), and — because this platform has no packages for them — librime
+  window, rime-ice's data plus Quick's, Zhuyin's and Wubi 86's staged files (rime-quick/rime-cangjie/
+  rime-essay, rime-bopomofo/rime-terra-pinyin/rime-stroke, rime-wubi, so Quick, Zhuyin and
+  Wubi 86 all type from the package alone), and — because this platform has no packages for them — librime
   1.16.1 (its lua/octagram/predict plugins linked into the one `.so`) and the Swift runtime, carried
   under `/usr/lib/allinoneime` with `$ORIGIN`-relative rpaths. Its `Depends` are the distro's own
   libraries and the runtime tools the shell shells out to (`ibus-gtk3`, `alsa-utils`,
@@ -43,7 +44,9 @@ Edit… → + → AllInOneIME* (the Mac's first-run window walks through them; h
      list with `gsettings`, and make it current with `ibus engine allinoneime`.
 3. Switch to it like any input source (the desktop's switch key, Super+Space on GNOME) and type:
    pinyin composes in the candidate panel; `@` opens the command list; the Magic Key is set in the
-   settings window.
+   settings window. Chinese and English are both on for a new install and fields start in Chinese,
+   so `nihao` offers 你好 at once; if you type English only, uncheck Chinese (or set *Start input*
+   to English) in *Settings → General → Input languages*.
 4. First typing in Chinese compiles rime-ice's dictionaries once, in the background (about a
    minute; Latin letters go in meanwhile, as on the Mac while its level one starts).
 
@@ -109,7 +112,7 @@ verified as the round that names its build — before a public release, re-run t
 the exact file being uploaded.
 
 It expects what the acceptance machine has: the Swift 6.4 toolchain, librime 1.16.1 built under
-`~/workspace/rime-build` (the rime-ice/quick/cangjie/essay data beside it; `RIME_BUILD_DIR` and
+`~/workspace/rime-build` (the rime-ice/quick/cangjie/essay/bopomofo/terra-pinyin/stroke/wubi data beside it; `RIME_BUILD_DIR` and
 friends override, and `PKG_CONFIG_PATH` must let pkg-config find `rime`), and `patchelf` (the
 build stops without it). The package is built for this machine's architecture — the build checks
 `uname -m` against dpkg's architecture name and refuses a mismatch — and Ubuntu's library

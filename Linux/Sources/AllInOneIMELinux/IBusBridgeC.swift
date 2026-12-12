@@ -122,6 +122,17 @@ public func aioimeShellStart() {
     LinuxWeekStatsStore.warmUp()
 }
 
+/// `@js`'s child process (`--run-js`, `InlineCode.definition` runs this same executable with it): the code
+/// on standard input, what it prints on standard output, in the platform's JavaScript (QuickJS-ng here, as
+/// `Platform.linux` has it) — as the Mac's `main` answers the same option before anything else starts.
+/// Without this the engine binary ignored the option, stood up an IBus factory instead, and `@js` never
+/// evaluated (round 18).
+@_cdecl("aioime_run_js")
+public func aioimeRunJS() -> Int32 {
+    Platform.current = .linux
+    return InlineCode.runJavaScriptHost()
+}
+
 /// What the C side's main does as it ends (its bus disconnected): the question sessions' processes end with
 /// it, as the Mac's `main` ends them as the input method quits.
 @_cdecl("aioime_shell_stop")

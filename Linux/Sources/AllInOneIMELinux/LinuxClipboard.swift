@@ -306,17 +306,36 @@ public enum LinuxClipboard {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool.path)
         process.arguments = tool.arguments
-        let inputPipe = Pipe()
-        let outputPipe = Pipe()
-        process.standardInput = input == nil ? FileHandle.nullDevice : inputPipe
-        process.standardOutput = outputLimit > 0 ? outputPipe : FileHandle.nullDevice
+        // A clipboard tool needs no working directory of the engine's: Foundation starts it in
+        // this process's directory by default, and where that directory is gone or not the
+        // user's to enter (a session started from elsewhere), the spawn itself fails with
+        // EACCES and every read looks like an empty clipboard. Home is always enterable.
+        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        // Only the pipes this run uses, and every end closed by hand below: the recorder
+        // polls every 0.6s for the life of the engine, and a pipe end left to deinit —
+        // which Foundation's process bookkeeping can hold past the child's end — leaks
+        // a descriptor a poll until the engine hits its open-file limit and every
+        // spawn fails (round 19: 1023 descriptors, "Bad file descriptor" on each poll).
+        let inputPipe = input == nil ? nil : Pipe()
+        let outputPipe = outputLimit > 0 ? Pipe() : nil
+        process.standardInput = inputPipe ?? FileHandle.nullDevice
+        process.standardOutput = outputPipe ?? FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
         } catch {
+            try? inputPipe?.fileHandleForReading.close()
+            try? inputPipe?.fileHandleForWriting.close()
+            try? outputPipe?.fileHandleForReading.close()
+            try? outputPipe?.fileHandleForWriting.close()
+            FileHandle.standardError.write(Data(
+                "allinoneime-linux: clipboard tool \(tool.path) couldn't be started: \(error.localizedDescription)\n".utf8))
             return ToolResult(failed: true)
         }
-        if let input {
+        // The child's ends are its own now; ours would only hold the pipes open.
+        try? inputPipe?.fileHandleForReading.close()
+        try? outputPipe?.fileHandleForWriting.close()
+        if let input, let inputPipe {
             let handle = inputPipe.fileHandleForWriting
             DispatchQueue.global(qos: .userInitiated).async {
                 writeAll(input, to: handle.fileDescriptor)
@@ -324,9 +343,10 @@ public enum LinuxClipboard {
             }
         }
         var result = ToolResult()
-        if outputLimit > 0 {
+        if let outputPipe {
             let read = readBounded(outputPipe.fileHandleForReading, limit: outputLimit,
                                    process: process)
+            try? outputPipe.fileHandleForReading.close()
             result.output = read.data
             result.tooLarge = read.tooLarge
         }

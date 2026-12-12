@@ -13,7 +13,8 @@
 #   SWIFT          the Swift toolchain's swift (PATH's, else ~/swift-toolchain-6.4's)
 #   SWIFT_LIB      the toolchain's Swift runtime libraries (derived from SWIFT's real path)
 #   RIME_BUILD_DIR the rime data/build root (~/workspace/rime-build: rime-ice, rime-quick,
-#                  rime-cangjie, rime-essay, and librime's build under librime/build/lib)
+#                  rime-cangjie, rime-essay, rime-bopomofo, rime-terra-pinyin, rime-stroke,
+#                  rime-wubi, and librime's build under librime/build/lib)
 #   LIBRIME        the built librime shared library ($RIME_BUILD_DIR/librime/build/lib/librime.so.1.16.1)
 #   PKG_CONFIG_PATH must let pkg-config find rime (and ibus-1.0, libsecret-1); the Makefile fails
 #                  the build naming whatever it cannot find.
@@ -144,6 +145,10 @@ install -m 644 "$RIME_BUILD_DIR/rime-ice/LICENSE" "$DOCDIR/licenses/rime-ice-LIC
 install -m 644 "$RIME_BUILD_DIR/rime-quick/LICENSE" "$DOCDIR/licenses/rime-quick-LICENSE"
 install -m 644 "$RIME_BUILD_DIR/rime-cangjie/LICENSE" "$DOCDIR/licenses/rime-cangjie-LICENSE"
 install -m 644 "$RIME_BUILD_DIR/rime-essay/LICENSE" "$DOCDIR/licenses/rime-essay-LICENSE"
+install -m 644 "$RIME_BUILD_DIR/rime-bopomofo/LICENSE" "$DOCDIR/licenses/rime-bopomofo-LICENSE"
+install -m 644 "$RIME_BUILD_DIR/rime-terra-pinyin/LICENSE" "$DOCDIR/licenses/rime-terra-pinyin-LICENSE"
+install -m 644 "$RIME_BUILD_DIR/rime-stroke/LICENSE" "$DOCDIR/licenses/rime-stroke-LICENSE"
+install -m 644 "$RIME_BUILD_DIR/rime-wubi/LICENSE" "$DOCDIR/licenses/rime-wubi-LICENSE"
 install -m 644 "$RIME_BUILD_DIR/librime/LICENSE" "$DOCDIR/licenses/librime-LICENSE"
 install -m 644 "$RIME_BUILD_DIR/librime/plugins/lua/LICENSE" "$DOCDIR/licenses/librime-lua-LICENSE"
 install -m 644 "$RIME_BUILD_DIR/librime/plugins/octagram/LICENSE" "$DOCDIR/licenses/librime-octagram-LICENSE"
@@ -185,9 +190,12 @@ Copyright: 2026 MicroZ LLC
 License: FSL-1.1-ALv2 (see licenses/AllInOneIME-LICENSE)
 
 Files: usr/share/allinoneime/rime/*
-Copyright: the rime-ice, rime-quick, rime-cangjie and rime-essay projects
+Copyright: the rime-ice, rime-quick, rime-cangjie, rime-essay, rime-bopomofo,
+ rime-terra-pinyin, rime-stroke and rime-wubi projects
 License: GPL-3.0 / LGPL-3.0 (see licenses/rime-ice-LICENSE, licenses/rime-quick-LICENSE,
- licenses/rime-cangjie-LICENSE and licenses/rime-essay-LICENSE in this directory)
+ licenses/rime-cangjie-LICENSE, licenses/rime-essay-LICENSE, licenses/rime-bopomofo-LICENSE,
+ licenses/rime-terra-pinyin-LICENSE, licenses/rime-stroke-LICENSE and licenses/rime-wubi-LICENSE
+ in this directory)
 
 Files: usr/libexec/allinoneime-ibus usr/libexec/allinoneime-config
 Copyright: 2026 MicroZ LLC; and the third-party code compiled into them:
@@ -248,7 +256,9 @@ if [ "$1" = configure ]; then
     fi
     echo "AllInOneIME installed. Log out and back in (or run: ibus restart), then add"
     echo "AllInOneIME under your desktop's input sources — /usr/share/doc/allinoneime/README.md"
-    echo "has the steps. Your settings and words stay in ~/.config/allinoneime either way."
+    echo "has the steps. Chinese and English are on for a new install and fields start in"
+    echo "Chinese, so pinyin types at once (Settings -> General changes that). Your settings"
+    echo "and words stay in ~/.config/allinoneime either way."
 fi
 POSTINST
 chmod 755 "$STAGE/DEBIAN/postinst"

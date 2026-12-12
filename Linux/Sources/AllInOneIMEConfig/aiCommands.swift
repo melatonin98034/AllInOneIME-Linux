@@ -13,12 +13,31 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+/// The settings as they stand. With no config file yet this is a new
+/// user's (`LinuxConfigAdapt.freshConfig`: Chinese and English on,
+/// fields starting in Chinese), so the window's first dump already
+/// shows Chinese checked and Start input = Chinese — what the engine
+/// types meanwhile — instead of the core's English-only fresh config,
+/// which a first save would then have written down as the user's word.
 func load() -> Config {
+    guard FileManager.default.fileExists(atPath: Config.defaultURL.path) else {
+        return LinuxConfigAdapt.freshConfig()
+    }
     do { return try Config.load() } catch { fail("the config can't be read: \(error.localizedDescription)") }
 }
 
 func change(_ body: (inout Config) throws -> Void) {
-    do { _ = try Config.change(body) } catch { fail("the config can't be written: \(error.localizedDescription)") }
+    do {
+        // The first save writes the new user's config whole before the
+        // change, for the same reason `load` reads it that way: without
+        // this, `Config.change` on a missing file writes the core's
+        // English-only fresh config, and Chinese — on in the engine and
+        // shown checked in the window — would silently turn off.
+        if !FileManager.default.fileExists(atPath: Config.defaultURL.path) {
+            try LinuxConfigAdapt.freshConfig().writeIfMissing()
+        }
+        _ = try Config.change(body)
+    } catch { fail("the config can't be written: \(error.localizedDescription)") }
 }
 
 /// The providers an API key is kept for (Bedrock reads `~/.aws`, the cloud its sign-in, Apple's model none).

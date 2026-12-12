@@ -113,6 +113,11 @@ ZH = {
     "A typing scheme marked unavailable hasn't its data installed yet, so it "
     "can't be picked here; picking one would silently fall back to full pinyin.":
         "标为不可用的输入方式数据尚未安装，这里不能选；选了会静默回退到全拼。",
+    "Chinese and English are on for a new install and fields start in "
+    "Chinese, so pinyin types at once; uncheck Chinese (or set Start "
+    "input to English) if you type English only.":
+        "新安装默认开启中文和英文、起始输入为中文，拼音可直接打；"
+        "只打英文的话，取消勾选中文（或把起始输入设为英文）。",
     "On": "开", "Off": "关", "Default": "默认",
     "A row inserts": "选中一行即插入", "A suggestion row inserts": "选中建议行即插入",
     "Also run with what follows": "连同后面的内容一起运行",
@@ -1158,6 +1163,13 @@ class SettingsWindow(Gtk.Window):
         page.pack_start(grid, False, False, 0)
 
         frame = Gtk.Frame(label="Input languages")
+        languages_note = Gtk.Label(
+            label="Chinese and English are on for a new install and fields start in "
+                  "Chinese, so pinyin types at once; uncheck Chinese (or set Start "
+                  "input to English) if you type English only.", xalign=0)
+        languages_note.set_line_wrap(True)
+        languages_note.get_style_context().add_class("dim-label")
+        page.pack_start(languages_note, False, False, 0)
         self.language_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.language_box.set_margin_top(8)
         self.language_box.set_margin_bottom(8)

@@ -15,6 +15,24 @@ import Foundation
 /// and through it the converter), the same policy the config tool's
 /// dump already follows for hosted/apple.
 public enum LinuxConfigAdapt {
+    /// A new user's settings on Linux: the core's fresh config, with
+    /// Chinese and English on and fields starting in Chinese. The core's
+    /// fresh config is English-only (the Mac app is listed under English
+    /// and its first run adds the languages), but here the engine is
+    /// registered as a Chinese input source (`allinoneime.xml`), so a
+    /// user who picked it and types `nihao` is asking for Chinese —
+    /// English-only made that come out literal, with nothing anywhere
+    /// saying Chinese first had to be switched on (round 18). English
+    /// stays on beside it (Shift switches, as the settings say), and a
+    /// saved config is never touched: unchecking Chinese in Settings →
+    /// General, or setting Start input to English, stands.
+    public static func freshConfig() -> Config {
+        var config = Config.fresh
+        config.inputLanguages = [.chinese, .english]
+        config.defaultInput = .chinese
+        return adapt(config, configFileExists: true)
+    }
+
     /// `config` with the providers this platform can't use mapped to one
     /// it can, and `@note`'s default destination made the local notes
     /// folder it already saved to. Hosted/apple become the Claude API:
@@ -23,8 +41,16 @@ public enum LinuxConfigAdapt {
     /// sign-in this platform has no way to offer. Notes becomes the
     /// shell's own Markdown folder explicitly, so what the settings and
     /// the command list name is where the note actually goes.
+    ///
+    /// With no config file yet (`configFileExists` false; nil asks the
+    /// file itself) the config in hand is a new user's, whatever reader
+    /// made it, and it gets `freshConfig`'s languages: the engine types
+    /// Chinese from the first field, before any settings window has
+    /// been opened to save them. A file that exists is the user's word
+    /// and is respected exactly, English-only included.
     public static func adapt(_ config: Config,
-                             notesFolder: URL = LinuxPaths.notesDir) -> Config {
+                             notesFolder: URL = LinuxPaths.notesDir,
+                             configFileExists: Bool? = nil) -> Config {
         var config = config
         if config.provider == .hosted || config.provider == .apple {
             config.provider = .anthropic
@@ -32,6 +58,12 @@ public enum LinuxConfigAdapt {
         if config.notes.destination == .notes {
             config.notes = NoteSettings(destination: .folder,
                                         folder: notesFolder.path)
+        }
+        let saved = configFileExists
+            ?? FileManager.default.fileExists(atPath: Config.defaultURL.path)
+        if !saved {
+            config.inputLanguages = [.chinese, .english]
+            config.defaultInput = .chinese
         }
         return config
     }

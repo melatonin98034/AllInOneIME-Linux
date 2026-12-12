@@ -772,7 +772,10 @@ class NewCopyTranslationTest(unittest.TestCase):
         for text in ("Notes folder (local Markdown)", "Try again",
                      "A typing scheme marked unavailable hasn't its data installed yet, "
                      "so it can't be picked here; picking one would "
-                     "silently fall back to full pinyin."):
+                     "silently fall back to full pinyin.",
+                     "Chinese and English are on for a new install and fields start in "
+                     "Chinese, so pinyin types at once; uncheck Chinese (or set Start "
+                     "input to English) if you type English only."):
             self.assertIn(text, settings.ZH)
 
 

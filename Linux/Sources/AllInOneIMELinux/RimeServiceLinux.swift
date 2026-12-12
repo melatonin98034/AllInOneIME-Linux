@@ -488,11 +488,26 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
             // first deployment compiled no Quick and the field's first selection failed (and stayed
             // failed) while the focus follow redeployed. A config that doesn't parse keeps full
             // pinyin, as the follow leaves the patch alone then.
-            let scheme = (try? Config.load())?.typedPinyin ?? .full
+            let config = try? Config.load()
+            let scheme = config?.typedPinyin ?? .full
             let applied = try LinuxRimeFollow.applySchemaList(
                 scheme, userDir: folder, shared: LinuxPaths.rimeSharedDir)
             if applied.outcome == .userFile {
                 RimeServiceLinux.shared.log("the schemas deployed are the user's own default.custom.yaml's: the settings' scheme types only if it lists it")
+            }
+            // The scheme's own patch too, before the first deployment: Wubi's schema takes its
+            // punctuation and reverse lookup from data the app hasn't (`PinyinScheme.ownPatch`
+            // points both at rime-ice's), so a cold start with Wubi picked and no patch yet —
+            // the data newly packaged, or the patch removed — failed to build wubi86 at all
+            // and typed full pinyin until a focus follow wrote the patch and redeployed.
+            // The same write the follow makes at a focus, for the same settings; a config
+            // that doesn't parse leaves the patch alone, as the follow does.
+            if let config {
+                _ = try FuzzyPinyin.apply(config.fuzzyPinyin, characters: config.typedChinese,
+                                          scheme: scheme, shapeCode: config.typedShapeCode,
+                                          schema: LinuxPaths.rimeSharedDir
+                                              .appendingPathComponent("rime_ice.schema.yaml"),
+                                          userDir: folder)
             }
         } catch {
             RimeServiceLinux.shared.log("the schema list couldn't be written: \(error.localizedDescription)")

@@ -1875,3 +1875,140 @@ draft and unmerged.
   the placeholder-data limit stated in item 4.
 - Ledger unchanged at **82 ✓ · 60 ◐ · eco 5 · ✗ 1**: bug fixes inside items
   whose ◐ reasons still stand; no item promoted without evidence.
+
+## Round 18 — real-user usability test (no code changes)
+
+Owner's ask: prove an ordinary user can install it and use everything, not
+just pass the test suite. Method: fresh ordinary user `tester` (and `tester2`
+for Quick cold start), Xvfb + Openbox + IBus + Mousepad, main + voice `.deb`
+installed, every input method and `@` command walked live, all seven settings
+pages opened, uninstall/reinstall. Evidence: `round18-work/` (139 numbered
+logs) and `round18-work/shots/` (238 screenshots). No product code was
+changed, nothing committed or pushed, PR #1 stays draft.
+
+Environment limits, stated plainly: the VM container sets `NoNewPrivs=1`, so
+the documented `sudo` route could not run here (sudo refuses); packages were
+installed root-equivalent with `dpkg -i`. A system replay had restored apt
+dependencies, so this is not a bare-OS dependency-resolution proof. Only
+C/POSIX locales exist, there is no PAM desktop login, no systemd user
+manager, and no notification server or real microphone. Screenshots
+`round18-50`–`63` and some around `106`/`108` are stale X-root harness
+artifacts and were not used as product evidence.
+
+### What passed live
+
+- Install: both packages `install ok installed`; post-install message and
+  binaries present. Uninstall removed binaries/share/doc, kept user
+  config/notes; reinstall clean (`139-uninstall-reinstall.log`).
+- Full pinyin: 你好 / 我们去学校 / 今天天气不错.
+- Xiaohe double pinyin, real typing after IBus restart: `nihc`→你好,
+  `womf`→我们, `vsgo`→中国, `ulpb`→双拼, `xtxn`→学校.
+- Quick runtime: `ab`→明, `fd`→米, `yf`→談. Quick cold start (fresh
+  `tester2`, scheme preset to `quick5`): held `ab` during deployment,
+  committed 明, then 米/谈 (clipboard 明米谈）.
+- `@improve`/`@question`/`@translate`/`@reply` through the local stub;
+  `@improve`/`@question` through real Ollama Qwen2.5-0.5B (25.4s / 3.8s,
+  pipeline proved, small-model output quality not judged).
+- `@note` created a real Markdown file. `@open` found Mousepad and, after
+  indexing caught up, `round18-needle.txt`. Custom snippet command
+  `@hello` created in Settings and inserted its text. Magic Key `@`→`#`
+  worked (`#improve` offered, `@` hinted “type # first”), then restored.
+  Interface language English↔简体中文 relabelled the whole window.
+- Ghost text: grey continuation shown, Tab committed it. Type-out: result
+  committed in full. Voice file feed: packaged whisper-cli transcribed the
+  Chinese sample. Week page showed real counts. About → Check for updates:
+  “0.7.7 is the newest version”. `@agent` with a custom `echo` command
+  reported “Opened echo in a terminal”. Codex backend: session did not
+  respond signed-out, panel fell back to the AI provider after 30.6s and
+  said so. `@tasks` reached the clear “claude command isn't installed” gate.
+
+### Failures, by severity
+
+**装上不能用 (blocks full use)**
+1. Fresh English/C-locale user: `nihao` typed literally, no candidates, even
+   after waiting; first-run/README never say to enable Chinese in
+   Settings → General. Only after checking Chinese + Start input = Chinese
+   did pinyin work.
+2. Zhuyin and Wubi 86 cannot type: data is absent from the package
+   (`available:false`, no wubi/bopomofo/zhuyin files under
+   `/usr/share/allinoneime`). Settings refusal wiring works; README wording
+   implying they type is wrong. Missing data, not missing wiring.
+3. `@js` does not evaluate (`6*7+1`, `Math.max(6,7)` stayed literal); no JS
+   runtime in package Depends, no useful panel error.
+4. `@settings` fails: “The settings window couldn't be opened”, whether
+   Settings was already open or closed; manual launch works. Stats open
+   hits the same failure; stats Ctrl+C produced no image.
+5. Timed Chinese reminder （明天三点提醒我喝水） parsed to 明天提醒我喝水 but
+   was never stored: `reminders.json` kept only the earlier no-time entry,
+   no timer artifact found. Notification firing therefore unproved.
+6. Clipboard history: Ctrl+V said “No text on the clipboard to use” with
+   text and with PNG on the clipboard; history panel never opened, copies
+   not recorded/pasteable in this desktop test.
+7. Selection `@improve`: selecting 今天天气不错 and invoking `@improve`
+   prefilled the input, but Return did not send (no stub request); second
+   Return only hinted “Type something after the command”.
+
+**难用但能用**
+8. Runtime scheme switching lies: Full→Xiaohe and Quick→Full saved with
+   “takes effect without restarting” but typed literally until
+   `ibus restart`. Quick→Full also left Hong Kong traditional characters
+   until Characters was explicitly reset to Simplified.
+9. Letters held during dictionary deployment are lost if Space is pressed
+   (seen on Xiaohe and Quick switches).
+10. Per-field language can strand the user in English with no visible
+    indicator or discoverable toggle; Shift/Caps/Ctrl+Space/Super+Space/
+    Alt+Space did not restore Chinese, IBus restart did.
+11. `@agent`/`@edit` are not in the Magic Key list; typing them filters to
+    Translate/Improve/Ask AI (agent) or Open Mousepad/… (edit). `@agent`
+    only runs by picking its filtered row.
+12. Personal dictionary entry 紫葡萄鲸 saved and listed, but after redeploy
+    + restart + wait, `ziputaojing` still offered 葡萄井 first; the entry
+    never became the candidate.
+13. English reminder text in a Chinese field lost spaces
+    (`in1 minutedrinkwater`, stored with no due time). Custom-command name
+    typed in a Chinese field garbled; digit names rejected only at save.
+14. First-run keyring probe failed after creating a keyring in this
+    no-PAM harness (partly environmental; manual unlock then worked).
+
+**小毛病**
+15. Failed `@settings` attempts still count in Week stats. Settings window
+    close was not verified in the harness (had to kill it). `@open` missed
+    a fresh Documents file until indexing caught up.
+
+### PARITY corrections
+
+12 items moved ✓→◐, ledger now **✓70 · ◐72 · eco 5 · ✗1**:
+pinyinScheme; reminder, js, settings, stats, edit; schema list following
+config, background deployment, clipboard panel for texts; clipboard history
+store, reminder store, reminder firing.
+
+### Conclusion
+
+An ordinary user cannot yet install this and use it fully: core pinyin,
+double pinyin, Quick, and the main AI commands work, but first-run Chinese
+enablement, Zhuyin/Wubi data, `@js`, `@settings`, timed reminders,
+clipboard history, and selection-`@improve` are broken or missing in the
+packaged build.
+
+## Round 19 — the 7 round-18 blockers fixed and retested
+
+Owner approved fixing all 7 items. Evidence: `round19-work-a/` (items 1, 2, 4)
+and `round19-work-b/` (items 3, 5, 6, 7).
+
+1. Fresh user Chinese: Linux fresh config defaults zh+en, start zh (saved
+   configs respected). Fresh HOME, C locale, packaged: `nihao` → 你好.
+2. Zhuyin/Wubi data ships in the .deb (pinned, SHA-256 checked,
+   check-package asserts); cold-start scheme patch before first deployment.
+   Live: bopomofo `su3cl3` → 你好； wubi86 `wq`+`vb` → 你好 incl. cold restart.
+3. `@js`: `--run-js` dispatched before IBus starts. `6*7+1` → 43 live.
+4. `@settings`/`@stats`: spawn cwd fixed. Both open live.
+5. Timed reminder: LinuxDateDetector parses 明天三点； stored due next day
+   15:00; watcher fired/stamped. Bubble + systemd path unproved in VM.
+6. Clipboard history: spawn cwd + fd leak fixed; record/open/pick/commit
+   live; PNG records. GNOME Wayland trade-off unmeasured.
+7. Selection `@improve`: untyped field volunteering surrounding text may
+   have selection read (password/PIN/private still unread) — rule 1 widening,
+   pending owner confirmation. Live via stub, selection replaced.
+
+Tests Swift 286/286, Python 38/38. Ledger 70/72 → 76/66.
+Unverified: microphone, cloud/CLI sign-in, GNOME/Wayland, bubble.

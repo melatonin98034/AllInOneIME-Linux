@@ -32,6 +32,11 @@ static void on_disconnected(IBusBus *bus, gpointer data) {
 }
 
 int main(int argc, char **argv) {
+    /* `@js` runs its code in this executable as a child process (`--run-js`, the code on standard
+     * input): answered alone, before the shell or IBus starts, as the Mac's main answers it. */
+    if (argc > 1 && strcmp(argv[1], "--run-js") == 0)
+        return aioime_run_js();
+
     gboolean by_daemon = FALSE;
     for (int index = 1; index < argc; index++)
         if (strcmp(argv[index], "--ibus") == 0)

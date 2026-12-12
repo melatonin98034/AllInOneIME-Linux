@@ -76,8 +76,9 @@ Needs `libibus-1.0-dev` (pkg-config `ibus-1.0`), `libsecret-1-dev` and `libglib2
 (pkg-config `gio-2.0`, for the D-Bus notification glue) for the C half — the
 Makefile fails naming whatever pkg-config cannot find — and librime 1.16.1 built from the official
 source release (with its lua, octagram and predict plugins) for level one. `make -C IBus install`
-also puts the data in `/usr/share/allinoneime/rime`: rime-ice's release plus Quick's staged files
-(rime-quick, rime-cangjie, rime-essay), from `~/workspace/rime-build/<name>` by default
+also puts the data in `/usr/share/allinoneime/rime`: rime-ice's release plus Quick's, Zhuyin's and
+Wubi 86's staged files (rime-quick, rime-cangjie, rime-essay, rime-bopomofo, rime-terra-pinyin,
+rime-stroke, rime-wubi), from `~/workspace/rime-build/<name>` by default
 (`RIME_BUILD_DIR` / `RIME_ICE_DIR` / … override). Missing data fails the install;
 `REQUIRE_RIME_DATA=0` is the explicit data-less development opt-out. Voice assets install to
 `/usr/local/share/allinoneime/voice` from a whisper.cpp build when one is at hand
