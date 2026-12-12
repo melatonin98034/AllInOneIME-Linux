@@ -2012,3 +2012,53 @@ and `round19-work-b/` (items 3, 5, 6, 7).
 
 Tests Swift 286/286, Python 38/38. Ledger 70/72 → 76/66.
 Unverified: microphone, cloud/CLI sign-in, GNOME/Wayland, bubble.
+
+## Round 20 — the 7 "hard to use" items + 3 small defects fixed and retested
+
+Owner confirmed the rule-1 widening (2026-12-12) and approved fixing the
+remaining round-18 items. Evidence: `round20-work/` (97 logs, 201+
+screenshots, SUMMARY.md). Packaged build retested live; final .deb
+71,985,564 bytes, sha256 6c951ee5…, check-package ok.
+
+8. Runtime scheme switching: Full→Xiaohe and Quick→Full live without IBus
+   restart; Quick runtime switch initially failed (selection latch on a
+   ready-state failure), fixed with bounded selection retry, retested:
+   ab+Space during deployment replays to 明， fd→米， characters reset to
+   follow-system. PASS.
+9. Space during deployment: nihc+Space+vsgo+Space held and replayed in
+   order to 你好中国. PASS.
+10. English stranding: Shift tap shows "English · tap Shift for Chinese"
+    auxiliary hint, Shift returns to Chinese; tap during deployment is
+    owed and applied. PASS (Chinese-UI hint wording unverified).
+11. `@agent`/`@edit` in the list: agent row first even with claude
+    uninstalled; edit row first, rewrites typed text via stub;
+    `@imessage` still hidden. PASS (edit selection semantics still ◐).
+12. Personal dictionary: 紫葡萄鲸 weight 10000, ziputaojing first
+    candidate after redeploy and after IBus restart. PASS.
+13. English reminder in a Chinese field keeps spaces; stored hasTime
+    with due ~1 minute out, title "drink water". Command-name field
+    rejects digits/Chinese at typing (AT-SPI verified; real-keyboard
+    name entry unverified — dialog unmapped in this desktop). PASS with
+    that caveat.
+14. First-run keyring probe: retrying → locked wording with Check again,
+    unlock + Check again completes; no repeated prompts. PASS (manual
+    prompt dismissal unverified; it timed out on its own).
+15a. Failed `@settings` no longer counts in Week; success counts +1. PASS.
+15b. Settings closes via title-bar button and Ctrl+Q, no residual
+    process; Ctrl+W deletes the previous word only (password field
+    included; module-level real-GTK verified after an initial
+    clear-whole-field defect). PASS.
+15c. `@open` finds a just-created Documents file immediately, nested
+    too; deleted file disappears. PASS.
+
+Package acceptance on the packaged build: fresh-user nihao→你好， Zhuyin
+su3cl3→你好， Wubi wq+vb→你好， Xiaohe nihc→你好， Quick cold start
+ab→明， `@improve` stub end-to-end, clipboard history open/pick/commit,
+uninstall removes binaries/share/doc and keeps user config.
+
+Tests Swift 311/311, settings Python 54/54. Ledger 76/66 → 79/63
+(pinyinScheme, schema-list following config, background deployment back
+to ✓; edit stays ◐). Rule-1 widening confirmed by owner 2026-12-12.
+Unverified: microphone, cloud/CLI sign-in, GNOME/Wayland, notification
+bubble, Chinese-UI auxiliary wording, command-name real-keyboard entry,
+keyring prompt manual dismissal, PNG paste commit.

@@ -23,8 +23,9 @@ func userdictAdd(_ arguments: [String]) {
     guard arguments.count == 2 || arguments.count == 3 else {
         fail("usage: userdict-add <text> <pinyin code> [weight]")
     }
-    let entry = LinuxUserDictionary.Entry(text: arguments[0], code: arguments[1],
-                                          weight: arguments.count == 3 ? arguments[2] : "100")
+    let entry = LinuxUserDictionary.Entry(
+        text: arguments[0], code: arguments[1],
+        weight: arguments.count == 3 ? arguments[2] : LinuxUserDictionary.Entry.defaultWeight)
     do { try LinuxUserDictionary.add(entry, config: load()) }
     catch { fail("the entry can't be saved: \(error.localizedDescription)") }
     print("entry: \(entry.text) (\(entry.code)) saved — the input method deploys it at its next focus")

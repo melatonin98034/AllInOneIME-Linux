@@ -30,11 +30,13 @@ import stat
 import subprocess
 import sys
 import threading
+import unicodedata
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 #: The window's own text in Simplified Chinese, for when the interface language is Chinese
 #: (`allinoneime-config ui-language`): the structural text — the title, the pages' names, the
@@ -524,6 +526,112 @@ def normalize_data(raw):
 PAGES = ["ai", "general", "dictionary", "commands", "week", "more", "about"]
 
 
+def is_quit_key(keyval, state):
+    """Whether a key press is Ctrl+Q (either case: Shift or Caps Lock
+    with it still quits), the settings window's keyboard close."""
+    return (keyval in (Gdk.KEY_q, Gdk.KEY_Q)
+            and bool(state & Gdk.ModifierType.CONTROL_MASK))
+
+
+def is_delete_word_key(keyval, state):
+    """Whether a key press is Ctrl+W (either case), delete the word
+    before the cursor in a text field, as GNOME's terminals and
+    editors answer it. GtkEntry itself binds no Ctrl+W (its word
+    delete is Ctrl+Backspace), so left to the field it did nothing
+    at all (round 20: the API key field's dots stood unchanged)."""
+    return (keyval in (Gdk.KEY_w, Gdk.KEY_W)
+            and bool(state & Gdk.ModifierType.CONTROL_MASK))
+
+
+def _is_cjk_char(char):
+    """Whether a character is a Han ideograph or a kana: written
+    without spaces between words, so a word delete takes one such
+    character at a time (see `word_delete_start`)."""
+    code = ord(char)
+    return (0x3400 <= code <= 0x4DBF or 0x4E00 <= code <= 0x9FFF
+            or 0xF900 <= code <= 0xFAFF or 0x20000 <= code <= 0x2FA1F
+            or 0x3040 <= code <= 0x30FF or 0x31F0 <= code <= 0x31FF
+            or 0xFF66 <= code <= 0xFF9D)
+
+
+def _is_word_char(char):
+    """Whether a character is part of a word for Ctrl+W: a letter or
+    digit in any script, or a combining mark riding on one. Spaces,
+    punctuation and symbols — underscore included, as in the entry's
+    own Ctrl+Backspace — bound words instead of joining them."""
+    return char.isalnum() or unicodedata.category(char).startswith("M")
+
+
+def word_delete_start(text, cursor):
+    """Where the deletion Ctrl+W makes in `text` begins, the cursor
+    at `cursor` (characters): the start of the word before the
+    cursor, with any spaces or punctuation between that word and
+    the cursor going with it — "hello world" loses "world" and
+    keeps the space, "hello world " loses "world " alike, and
+    "sk-proj-abc123" loses "abc123". That is the plain entry's own
+    Ctrl+Backspace, which a password entry does not share: asked
+    for a word delete it clears the whole field instead (the API
+    key field's "hello world" went from eleven dots to none), so
+    the range is worked out from the text here and every field
+    deletes the same. A Han or kana character is its own word —
+    there are no spaces to bound one by and no segmentation here
+    to guess with, so "你好世界" loses "界", not all four. At the
+    start of the text there is nothing to delete and the cursor
+    itself comes back."""
+    start = max(0, min(cursor, len(text)))
+    while start > 0 and not _is_word_char(text[start - 1]):
+        start -= 1
+    if start > 0 and _is_cjk_char(text[start - 1]):
+        return start - 1
+    while (start > 0 and _is_word_char(text[start - 1])
+           and not _is_cjk_char(text[start - 1])):
+        start -= 1
+    return start
+
+
+def delete_word_before_cursor(field):
+    """Ctrl+W in a focused entry or text view: the selection goes if
+    there is one, else the word before the cursor
+    (`word_delete_start`), the cursor left where the deletion
+    began. Worked out from the text rather than asked of the field
+    (`delete-from-cursor`): a password entry answers that by
+    clearing itself whole, a text view by doing nothing, and the
+    same key must do the same thing in every field. A field that
+    can't be edited keeps its text — `delete_text` on its own
+    would not respect that."""
+    get_editable = getattr(field, "get_editable", None)
+    if get_editable is not None and not get_editable():
+        return
+    if isinstance(field, Gtk.Entry):
+        bounds = field.get_selection_bounds()
+        if bounds:
+            start, end = bounds[-2], bounds[-1]
+        else:
+            text = field.get_text()
+            end = field.get_position()
+            if end < 0:
+                end = len(text)
+            start = word_delete_start(text, end)
+        if start < end:
+            field.delete_text(start, end)
+            field.set_position(start)
+    elif isinstance(field, Gtk.TextView):
+        buffer = field.get_buffer()
+        bounds = buffer.get_selection_bounds()
+        if bounds:
+            start = bounds[0].get_offset()
+            end = bounds[1].get_offset()
+        else:
+            text = buffer.get_text(buffer.get_start_iter(),
+                                   buffer.get_end_iter(), True)
+            end = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+            start = word_delete_start(text, end)
+        if start < end:
+            buffer.delete(buffer.get_iter_at_offset(start),
+                          buffer.get_iter_at_offset(end))
+            buffer.place_cursor(buffer.get_iter_at_offset(start))
+
+
 class SettingsWindow(Gtk.Window):
     def __init__(self, tool, page=None):
         super().__init__(title="AllInOneIME Settings")
@@ -536,6 +644,16 @@ class SettingsWindow(Gtk.Window):
         self._refresh_pending = None
         self.set_default_size(660, 580)
         self.connect("destroy", Gtk.main_quit)
+        # Closing, said outright rather than left to the default: the
+        # window manager's close button (delete-event) destroys the
+        # window, whose destroy ends the main loop and the process with
+        # it; Ctrl+Q does the same from the keyboard, as GNOME's own
+        # settings window answers it. (Ctrl+W deletes a word in the
+        # text fields, `on_key_press`.) Round 18's harness never
+        # verified a close and had to kill the window; these are the
+        # paths it can now drive.
+        self.connect("delete-event", self.on_delete_event)
+        self.connect("key-press-event", self.on_key_press)
 
         self.status = Gtk.Label(label="", xalign=0)
         self.status.set_line_wrap(True)
@@ -581,6 +699,31 @@ class SettingsWindow(Gtk.Window):
         GLib.timeout_add(400, self._poll_instance_request)
         self.refresh()
         self.maybe_first_run()
+
+    # -- closing ------------------------------------------------------------
+
+    def on_delete_event(self, _window, _event):
+        """The window manager's close button: destroy the window (its
+        destroy ends the main loop), and say the event is handled."""
+        self.destroy()
+        return True
+
+    def on_key_press(self, _window, event):
+        """Ctrl+Q closes the window, as it quits GNOME's own settings;
+        Ctrl+W in a text field deletes the word before the cursor
+        (`delete_word_before_cursor`, so a password field loses the
+        word and not the whole key); every other key is the pages'
+        and fields' own. Ctrl+W with no text field focused is not
+        taken: it neither closes the window nor deletes anything."""
+        if is_quit_key(event.keyval, event.state):
+            self.destroy()
+            return True
+        if is_delete_word_key(event.keyval, event.state):
+            focus = self.get_focus()
+            if isinstance(focus, (Gtk.Entry, Gtk.TextView)):
+                delete_word_before_cursor(focus)
+                return True
+        return False
 
     # -- the interface language --------------------------------------------
 
@@ -1450,11 +1593,32 @@ class SettingsWindow(Gtk.Window):
             finally:
                 self._filling_general = False
             return
-        if self.characters_combo.get_active_id() == "system":
-            if scheme == "bopomofo":
-                self.characters_combo.set_active_id("taiwan")
-            elif scheme == "quick5":
-                self.characters_combo.set_active_id("hongkong")
+        # The characters a scheme picks with it, by scheme id: Zhuyin's
+        # Taiwan, Quick's Hong Kong (`SettingsSupport.automaticCharacters`).
+        automatic = {"bopomofo": "taiwan", "quick5": "hongkong"}
+        characters = self.characters_combo.get_active_id()
+        if characters == "system" and scheme in automatic:
+            self.characters_combo.set_active_id(automatic[scheme])
+            # Remembered as the scheme's pick, not the user's, so leaving
+            # the scheme below can put it back.
+            self._auto_characters = automatic[scheme]
+        elif scheme not in automatic:
+            # Leaving Zhuyin or Quick for a scheme that picks no
+            # characters: the characters that scheme picked with it go
+            # back to following the system, instead of standing over
+            # full pinyin until reset by hand (round 18: Quick's Hong
+            # Kong traditional after switching back to full pinyin).
+            # The saved scheme's own pick counts too (the window reopened
+            # on Quick with Hong Kong standing), as does this window's
+            # unsaved one above. Characters the user picked themselves —
+            # Simplified, or Hong Kong over a saved full pinyin — stay:
+            # the save's characters step then writes what the picker
+            # shows, so the picker is where this has to happen.
+            saved = self.data.get("pinyinScheme")
+            if characters is not None and characters in (
+                    automatic.get(saved), getattr(self, "_auto_characters", None)):
+                self.characters_combo.set_active_id("system")
+                self._auto_characters = None
 
     def on_open_rime_folder(self, _button):
         folder = self.data.get("rimeFolder") or ""
@@ -1562,7 +1726,15 @@ class SettingsWindow(Gtk.Window):
         # preset over it. Picking a preset is the change.
         if self.action_key_combo.get_active_id() != "shortcut":
             steps.append(["action-key", self.action_key_combo.get_active_id()])
-        self.save_steps(steps, page="general")
+        # A typing-scheme or characters change redeploys the dictionaries
+        # in the engine: it takes effect in the field being typed in,
+        # without restarting anything, but the first typing after it may
+        # wait for the deployment (held, with the loading notice) — said
+        # here, so the wait isn't read as the change not taking.
+        self.save_steps(
+            steps, page="general",
+            success="Saved — takes effect without restarting; "
+                    "the dictionaries may take a moment to prepare.")
 
 
     # -- Dictionary page ----------------------------------------------------
@@ -1609,7 +1781,7 @@ class SettingsWindow(Gtk.Window):
         grid.attach(self.entry_code, 1, 1, 1, 1)
         grid.attach(Gtk.Label(label="Weight", xalign=0), 0, 2, 1, 1)
         self.entry_weight = Gtk.Entry()
-        self.entry_weight.set_placeholder_text("100")
+        self.entry_weight.set_placeholder_text("10000")
         grid.attach(self.entry_weight, 1, 2, 1, 1)
         page.pack_start(grid, False, False, 0)
 
@@ -2736,6 +2908,21 @@ class CommandEditor(Gtk.Dialog):
         self.name_entry = Gtk.Entry()
         self.name_entry.set_text(command["name"])
         self.name_entry.set_placeholder_text("Letters only, e.g. py")
+        # A command name is letters only (digits pick from the command
+        # list): say so to the input method (an alpha field, so a
+        # Chinese field doesn't compose the name into pinyin
+        # candidates — round 18 typed it garbled there), cap it at
+        # the core's 24, refuse anything but letters as it is typed,
+        # and validate live below instead of only at Save, where a
+        # digit name was first rejected with the whole form filled.
+        purpose = getattr(Gtk, "InputPurpose", None)
+        if purpose is not None and hasattr(self.name_entry, "set_input_purpose"):
+            self.name_entry.set_input_purpose(purpose.ALPHA)
+        if hasattr(self.name_entry, "set_max_length"):
+            self.name_entry.set_max_length(24)
+        if hasattr(self.name_entry, "connect"):
+            self.name_entry.connect("insert-text", self.on_name_insert)
+            self.name_entry.connect("changed", self.on_name_changed)
         grid.attach(self.name_entry, 1, 0, 1, 1)
         grid.attach(Gtk.Label(label="What it does", xalign=0), 0, 1, 1, 1)
         self.type_combo = Gtk.ComboBoxText()
@@ -2821,6 +3008,45 @@ class CommandEditor(Gtk.Dialog):
         self.error_label.hide()
         self.on_type_changed(self.type_combo)
 
+    @staticmethod
+    def name_problem(name):
+        """Why `name` can't be a command's, as the core refuses it
+        (`CustomCommand.problem`: letters only, at most 24), or None.
+        Empty is no problem yet: the field starts empty."""
+        name = name.strip()
+        if not name:
+            return None
+        if len(name) > 24 or not all(
+                "a" <= char.lower() <= "z" and char.isascii() for char in name):
+            return "the name may only be letters (at most 24) — digits pick from the command list"
+        return None
+
+    def on_name_insert(self, entry, text, _length, _position):
+        """Only letters go into the name field: a digit or a composed
+        Chinese candidate is refused as typed, not at Save."""
+        if self.name_problem(text) is not None or not text.isalpha() \
+                or not text.isascii():
+            entry.stop_emission_by_name("insert-text")
+            if hasattr(self, "error_label"):
+                self.error_label.set_text(
+                    "⚠ the name may only be letters (at most 24) "
+                    "— digits pick from the command list")
+                self.error_label.show()
+
+    def on_name_changed(self, _entry):
+        """The name's problem said as it is typed, Save held while it
+        stands (an empty name is Save's to refuse, as before)."""
+        problem = self.name_problem(self.name_entry.get_text())
+        if problem:
+            self.error_label.set_text("⚠ " + problem)
+            self.error_label.show()
+        else:
+            self.error_label.hide()
+        save = self.get_widget_for_response(Gtk.ResponseType.OK) \
+            if hasattr(self, "get_widget_for_response") else None
+        if save is not None:
+            save.set_sensitive(problem is None)
+
     def on_response(self, _dialog, response):
         if response != Gtk.ResponseType.OK:
             return
@@ -2887,7 +3113,10 @@ class CommandEditor(Gtk.Dialog):
         if kind not in self.BODY:
             return None, "choose what the command does first."
         if not self.name_entry.get_text().strip():
-            return None, "give the command a name first." 
+            return None, "give the command a name first."
+        problem = self.name_problem(self.name_entry.get_text())
+        if problem:
+            return None, problem
         original = self.original or {}
         # Same kind: start from what was saved, so what the form doesn't show is kept; another
         # kind: only the name, description, icon and color carry over (the core's `kept(as:)`).

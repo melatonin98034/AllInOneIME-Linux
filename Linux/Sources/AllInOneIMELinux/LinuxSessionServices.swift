@@ -112,6 +112,9 @@ extension SessionServices {
         services.searchFileNames = { query, history in
             LinuxOpenSearch.shared.refreshAppsIfChanged()
             LinuxOpenSearch.shared.refreshFilesIfStale()
+            // A file created a moment ago (Documents above all) is merged
+            // in before answering, not after the index's lifetime.
+            LinuxOpenSearch.shared.refreshChangedFolders()
             return LinuxOpenSearch.shared.results(for: query, history: history)
         }
         // The full search: names first, then the text files' contents, composed by the core's own
@@ -119,6 +122,7 @@ extension SessionServices {
         services.searchFiles = { query, history in
             LinuxOpenSearch.shared.refreshAppsIfChanged()
             LinuxOpenSearch.shared.refreshFilesIfStale()
+            LinuxOpenSearch.shared.refreshChangedFolders()
             return LinuxOpenSearch.shared.fullResults(for: query, history: history)
         }
         // ⌃V's history: the engine process records what is copied (`LinuxClipboardHistory`); the recorder
@@ -140,10 +144,18 @@ extension SessionServices {
         services.launchInTerminal = { arguments in
             try LinuxTerminalLauncher.shared.launchCommand(arguments)
         }
-        // Whether an agent (or any program) is installed: found on the login shell's PATH, as the
-        // sessions find their programs (`ClaudeSessionLinux.program`).
+        // What the command list offers (`InputSession.setCommandList` hides a command whose
+        // program this answers false for): every command with a program is offered, installed
+        // or not (round 18, item 11). Hiding `@agent` while its agent CLI was missing made
+        // typing `@agent` filter the list to Translate/Improve/Ask AI with no hint the
+        // command exists or why it won't run; offered, picking it runs it, and a missing
+        // program is said where it runs (the terminal's shell, or `LinuxTerminalError`).
+        // The one exception is `@imessage`'s program, Messages.app: there is no sender on
+        // Linux at all, so that command stays unoffered rather than offered and broken.
+        // Whether an agent is actually installed is `agentInstalled` below, still truthful
+        // for the hand-off choices that ask it.
         services.programInstalled = { program in
-            !program.isEmpty && CommandRunner.isInstalled(program, path: LinuxShellEnvironment.path)
+            LinuxCommandList.programOffered(program)
         }
         services.agentInstalled = { kind, custom in
             guard let program = kind.program(custom: custom) else { return false }

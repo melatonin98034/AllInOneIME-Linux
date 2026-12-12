@@ -354,3 +354,65 @@ public final class LinuxWeekStatsStore: @unchecked Sendable {
         FileHandle.standardError.write(Data("allinoneime-linux: week stats: \(what)\n".utf8))
     }
 }
+
+extension WeekStats {
+    /// One counted run of `id` taken back, on `dayKey`'s day (today, as
+    /// the counts name it): the shell's answer to a command the core
+    /// counted as it was picked whose doing then failed in the shell —
+    /// `@settings` whose window couldn't be started (round 18: the failed
+    /// attempts stood in the week). The core counts a command that is
+    /// done at once at once and has no un-count, so this edits the
+    /// counts' own serialized form — the file format this shell keeps —
+    /// and restores it: that day's runs of the command one fewer, the
+    /// entry (and a day, and the first day counted) gone where nothing
+    /// is left, everything else as it was. The app the run was in stays
+    /// counted: its hash may have been there from an earlier run that
+    /// day, and nothing can tell the two apart after the fact.
+    ///
+    /// Called synchronously where the failure is known, on the engine's
+    /// thread: every count in this process lands on that thread (a
+    /// session's answers are pumped there), so no count can slip between
+    /// the serializing and the restoring and be lost to it. False where
+    /// no such run stands that day (nothing was counted, or the day
+    /// turned between the count and the failure): nothing is touched.
+    @discardableResult
+    public func undoCommandRun(id: String, source: CommandSource,
+                               dayKey: String = WeekStats.key(Date(), calendar: WeekStats.defaultCalendar())) -> Bool {
+        guard let data = try? serializedData(),
+              var record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var days = record["days"] as? [String: Any],
+              var day = days[dayKey] as? [String: Any],
+              var commands = day["commands"] as? [String: Any],
+              var byID = commands[source.rawValue] as? [String: Any],
+              var runs = byID[id] as? [String: Any],
+              let count = (runs["runs"] as? NSNumber)?.intValue, count > 0
+        else { return false }
+        if count == 1 {
+            byID[id] = nil
+        } else {
+            runs["runs"] = count - 1
+            if let ai = (runs["ai"] as? NSNumber)?.intValue, ai > count - 1 {
+                runs["ai"] = count - 1
+            }
+            byID[id] = runs
+        }
+        if byID.isEmpty { commands[source.rawValue] = nil } else { commands[source.rawValue] = byID }
+        if commands.isEmpty { day["commands"] = nil } else { day["commands"] = commands }
+        let dayEmpty = day["commands"] == nil
+            && ((day["earlier"] as? [String: Any])?.isEmpty ?? true)
+            && ((day["apps"] as? [Any])?.isEmpty ?? true)
+            && ((day["clipboardPastes"] as? NSNumber)?.intValue ?? 0) == 0
+            && ((day["charactersTyped"] as? NSNumber)?.intValue ?? 0) == 0
+        if dayEmpty { days[dayKey] = nil } else { days[dayKey] = day }
+        record["days"] = days
+        if days.isEmpty { record["since"] = nil }
+        guard let edited = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+        else { return false }
+        do {
+            try restore(from: edited)
+            return true
+        } catch {
+            return false
+        }
+    }
+}

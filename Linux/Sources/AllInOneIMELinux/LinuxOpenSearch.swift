@@ -23,8 +23,13 @@ import Foundation
 /// shadows the system's shown one, as it does in the menus. The file index walks the home folder
 /// (and the core's own config and data folders) breadth-first across all its roots, to a bounded
 /// depth and count, skipping hidden and build folders and never descending a symlinked folder; it
-/// is memory, refreshed when it is older than `fileIndexLifetime` and an async search asks. A query
-/// — instant or full — reads memory only: no folder is enumerated and no file is stat'ed on a key.
+/// is memory, refreshed when it is older than `fileIndexLifetime` and an async search asks. A file
+/// just created doesn't wait that out: an async search first re-reads the folders a new file
+/// plausibly lands in (the roots, the user's own folders, their subfolders — bounded,
+/// `refreshChangedFolders`) where their modification time moved since the index was made, and
+/// merges what changed, so `~/Documents/needle.txt` is findable at once (round 18: it wasn't,
+/// until the lifetime ran out). A query — instant or full — reads memory only: no folder is
+/// enumerated and no file is stat'ed on a key; the re-read is the async search's, off that thread.
 public final class LinuxOpenSearch: @unchecked Sendable {
     public static let shared = LinuxOpenSearch()
 
@@ -63,6 +68,20 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     private var placesCache: [FileSearchRanking.Found] = []
     private var filesBuilt: Date?
     private var building = false
+    /// The folders a new file plausibly lands in, with the modification
+    /// time each had when the index last read it (`refreshChangedFolders`):
+    /// a folder whose time moved has gained or lost a direct entry.
+    private var folderStamps: [String: Date] = [:]
+    /// When the watched folders were last checked: at most once a
+    /// `folderCheckInterval`, however often an async search asks.
+    private var lastFolderCheck: Date?
+    /// Folders re-read while a rebuild was walking: the rebuild's older
+    /// walk landing over them would lose what the re-read found, so they
+    /// are re-read again once it lands.
+    private var pendingFolderRescans: Set<String> = []
+    /// One changed-folder check at a time: a second async search waits,
+    /// then finds the stamps current and does nothing.
+    private let folderRefreshLock = NSLock()
     /// Which rebuild is the latest claimed: a rebuild that finishes after a
     /// newer one claimed the index drops its results instead of overwriting
     /// the newer index with its older walk (batch 7).
@@ -74,6 +93,18 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     @usableFromInline static let fileIndexLifetime: TimeInterval = 120
     static let fileIndexLimit = 30_000
     static let fileIndexDepth = 8
+    /// How often the watched folders' times are checked, at most: a
+    /// search as typed asks per key, and stat'ing the set is the async
+    /// search's work, never a key's — a second is soon enough for a file
+    /// created a moment ago to be found by the next keystroke's search.
+    static let folderCheckInterval: TimeInterval = 1
+    /// The most folders watched for a change: the roots and the user's
+    /// own folders first, then the shallowest subfolders — a home with
+    /// more than this keeps its deep corners on the lifetime's refresh.
+    static let watchedFolderLimit = 512
+    /// How deep a watched folder may stand under a root: the root, the
+    /// user's folders in it (Documents), and theirs (Documents/project).
+    static let watchedFolderDepth = 2
     /// Folders the walk never enters: hidden ones (any name starting with ".") and these.
     static let skippedFolders: Set<String> = ["node_modules", "DerivedData"]
 
@@ -317,11 +348,19 @@ public final class LinuxOpenSearch: @unchecked Sendable {
     }
 
     private func rebuildFiles() {
+        let walkStarted = Date()
         lock.lock()
         buildGeneration += 1
         let generation = buildGeneration
+        let places = placesCache
         lock.unlock()
         let (found, kinds) = Self.walk(roots: fileRoots)
+        // The watched folders' stamps, read off the lock (stat'ing is
+        // not memory work): a folder changed while the walk was out
+        // keeps the walk's start as its stamp, so the next check re-reads
+        // it rather than trusting a walk that may have passed it by.
+        let stamps = Self.folderStamps(roots: fileRoots, places: places,
+                                       kinds: kinds, notAfter: walkStarted)
         lock.lock()
         guard generation == buildGeneration else {
             // A newer rebuild claimed the index while this one walked: its
@@ -332,6 +371,7 @@ public final class LinuxOpenSearch: @unchecked Sendable {
         files = found
         fileKinds = kinds
         filesBuilt = Date()
+        folderStamps = stamps
         lock.unlock()
         contentIndex.build(from: found)
         // `building` clears only now, after the content build: cleared
@@ -339,7 +379,186 @@ public final class LinuxOpenSearch: @unchecked Sendable {
         // build and the two could land out of order.
         lock.lock()
         if generation == buildGeneration { building = false }
+        let pending = pendingFolderRescans
+        pendingFolderRescans = []
         lock.unlock()
+        // A folder re-read while this walk was out: its finds may have
+        // been overwritten by the walk's older listing, so it is re-read
+        // once more over the index as it now stands.
+        if !pending.isEmpty { refreshChangedFolders(forceFolders: pending) }
+    }
+
+    /// A folder's modification time, or the epoch where it isn't there:
+    /// a folder created (or deleted) since its stamp was taken differs
+    /// either way. Creating or deleting a direct entry moves it; editing
+    /// a file's contents doesn't, and a name search doesn't need it to.
+    static func folderModified(_ folder: String) -> Date {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: folder)
+        return (attributes?[.modificationDate] as? Date) ?? Date(timeIntervalSince1970: 0)
+    }
+
+    /// The watched folders and their stamps: the roots, the user's own
+    /// folders (`places`), and every indexed folder within
+    /// `watchedFolderDepth` of a root, shallowest first, at most
+    /// `watchedFolderLimit`. A stamp is the folder's modification time,
+    /// capped at `notAfter` (the walk's start: `rebuildFiles`).
+    static func folderStamps(roots: [URL], places: [FileSearchRanking.Found],
+                             kinds: [String: PathKind], notAfter: Date) -> [String: Date] {
+        var depthByPath: [String: Int] = [:]
+        func note(_ path: String, _ depth: Int) {
+            if depth < (depthByPath[path] ?? .max) { depthByPath[path] = depth }
+        }
+        for root in roots { note(root.standardizedFileURL.path, 0) }
+        for place in places { note(place.path, 1) }
+        for (path, kind) in kinds where kind.isFolder {
+            for root in roots {
+                let base = root.standardizedFileURL.path
+                guard path.hasPrefix(base + "/") else { continue }
+                note(path, path.dropFirst(base.count + 1).split(separator: "/").count)
+            }
+        }
+        let watched = depthByPath
+            .filter { $0.value <= watchedFolderDepth }
+            .sorted { ($0.value, $0.key) < ($1.value, $1.key) }
+            .prefix(watchedFolderLimit)
+        var stamps: [String: Date] = [:]
+        for (folder, _) in watched {
+            stamps[folder] = min(folderModified(folder), notAfter)
+        }
+        return stamps
+    }
+
+    /// The watched folders whose modification time moved since the index
+    /// last read them, re-read and merged (`rescanFolder`): what an async
+    /// search asks before answering, so a file created a moment ago in
+    /// Documents is in the answer instead of after the index's lifetime.
+    /// At most once a `folderCheckInterval` (a test moves `now` past it),
+    /// and never before the first build, which reads everything anyway.
+    /// The stat'ing and listing are the caller's thread's — the async
+    /// search's, off the key's.
+    public func refreshChangedFolders(now: Date = Date()) {
+        refreshChangedFolders(now: now, forceFolders: [])
+    }
+
+    private func refreshChangedFolders(now: Date = Date(), forceFolders: Set<String>) {
+        folderRefreshLock.lock()
+        defer { folderRefreshLock.unlock() }
+        lock.lock()
+        let built = filesBuilt != nil
+        let stamps = folderStamps
+        let lastCheck = lastFolderCheck
+        lock.unlock()
+        guard built else { return }
+        if forceFolders.isEmpty, let lastCheck,
+           now.timeIntervalSince(lastCheck) < Self.folderCheckInterval { return }
+        lock.lock()
+        lastFolderCheck = now
+        lock.unlock()
+        var changed: [(folder: String, stamp: Date)] = []
+        for (folder, stamp) in stamps {
+            let modified = Self.folderModified(folder)
+            if modified != stamp || forceFolders.contains(folder) {
+                changed.append((folder, modified))
+            }
+        }
+        for folder in forceFolders where stamps[folder] == nil {
+            changed.append((folder, Self.folderModified(folder)))
+        }
+        // Shallowest first: a parent re-read before its subfolder, so a
+        // subfolder the parent's listing found gone isn't re-read after.
+        for entry in changed.sorted(by: { $0.folder.count < $1.folder.count }) {
+            rescanFolder(entry.folder, stamp: entry.stamp)
+        }
+    }
+
+    /// One changed folder re-read and merged into the index: its direct
+    /// entries as they now stand (the walk's own rules, depth 0), a
+    /// subfolder that wasn't indexed walked whole, entries that vanished
+    /// (a deleted file, a deleted folder's whole subtree) taken out, and
+    /// the content index told of both. `stamp` is the folder's time as
+    /// read before the listing: a change during it differs next check.
+    private func rescanFolder(_ folder: String, stamp: Date) {
+        let listing = Self.walk(roots: [URL(fileURLWithPath: folder)], depthLimit: 0)
+        lock.lock()
+        let known = Set(fileKinds.keys)
+        let wasBuilding = building
+        lock.unlock()
+        var subtrees: [(found: [FileSearchRanking.Found], kinds: [String: PathKind])] = []
+        var newFolderStamps: [String: Date] = [:]
+        for (path, kind) in listing.kinds where kind.isFolder {
+            if !known.contains(path) {
+                subtrees.append(Self.walk(roots: [URL(fileURLWithPath: path)],
+                                          depthLimit: Self.fileIndexDepth))
+            }
+            if Self.folderDepth(path, roots: fileRoots) <= Self.watchedFolderDepth {
+                newFolderStamps[path] = Self.folderModified(path)
+            }
+        }
+        lock.lock()
+        let listedPaths = Set(listing.found.map(\.path))
+        var removed: [String] = []
+        files.removeAll { found in
+            guard (found.path as NSString).deletingLastPathComponent == folder,
+                  !listedPaths.contains(found.path) else { return false }
+            removed.append(found.path)
+            return true
+        }
+        let removedFolders = removed.filter { fileKinds[$0]?.isFolder == true }
+        if !removedFolders.isEmpty {
+            files.removeAll { found in
+                guard removedFolders.contains(where: { found.path.hasPrefix($0 + "/") })
+                else { return false }
+                removed.append(found.path)
+                return true
+            }
+            for path in folderStamps.keys
+            where removedFolders.contains(where: { path.hasPrefix($0 + "/") }) {
+                folderStamps[path] = nil
+            }
+        }
+        for path in removed { fileKinds[path] = nil }
+        var indexByPath: [String: Int] = [:]
+        for (index, found) in files.enumerated() where indexByPath[found.path] == nil {
+            indexByPath[found.path] = index
+        }
+        var added: [String] = []
+        func merge(_ founds: [FileSearchRanking.Found], _ kinds: [String: PathKind]) {
+            for found in founds {
+                if let index = indexByPath[found.path] {
+                    files[index] = found
+                } else {
+                    indexByPath[found.path] = files.count
+                    files.append(found)
+                    added.append(found.path)
+                }
+                if let kind = kinds[found.path] { fileKinds[found.path] = kind }
+            }
+        }
+        merge(listing.found, listing.kinds)
+        for subtree in subtrees { merge(subtree.found, subtree.kinds) }
+        folderStamps[folder] = stamp
+        for (path, modified) in newFolderStamps
+        where folderStamps[path] == nil && folderStamps.count < Self.watchedFolderLimit {
+            folderStamps[path] = modified
+        }
+        if wasBuilding { pendingFolderRescans.insert(folder) }
+        lock.unlock()
+        contentIndex.remove(removed)
+        for path in added { contentIndex.add(path) }
+    }
+
+    /// How deep `path` stands under the nearest of `roots` (a root
+    /// itself: 0), or `.max` under none of them.
+    static func folderDepth(_ path: String, roots: [URL]) -> Int {
+        var depth = Int.max
+        for root in roots {
+            let base = root.standardizedFileURL.path
+            if path == base { depth = min(depth, 0) }
+            else if path.hasPrefix(base + "/") {
+                depth = min(depth, path.dropFirst(base.count + 1).split(separator: "/").count)
+            }
+        }
+        return depth
     }
 
     /// The file index's walk: breadth-first across all roots together (a level of each in turn),

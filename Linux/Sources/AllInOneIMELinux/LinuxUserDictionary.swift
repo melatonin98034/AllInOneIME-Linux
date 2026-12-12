@@ -16,13 +16,21 @@ import Foundation
 ///   (the settings tool and window never start librime themselves).
 public enum LinuxUserDictionary {
     /// One entry of the dictionary: its text, its pinyin code (syllables apart, as a Rime table's
-    /// rows hold them) and its weight, as the table writes it.
+    /// rows hold them) and its weight, as the table writes it. The default weight is 10000, not
+    /// the 100 this page first shipped: rime-ice's own weights run to hundreds of thousands
+    /// （葡萄 is 235060, 紫葡萄 1420), and at 100 a personal entry only tied the sentence the
+    /// dictionary already made of its syllables — 紫葡萄鲸 at 100 measured quality 1.83636
+    /// against 紫葡萄's 1.83638 in librime, first by exactness alone and one learned word
+    /// away from not first at all (round 18, item 12). A word the user bothered to add
+    /// should simply win its own code.
     public struct Entry: Equatable, Sendable {
         public var text: String
         public var code: String
         public var weight: String
 
-        public init(text: String, code: String, weight: String = "100") {
+        public static let defaultWeight = "10000"
+
+        public init(text: String, code: String, weight: String = Entry.defaultWeight) {
             self.text = text
             self.code = code
             self.weight = weight
@@ -204,7 +212,7 @@ public enum LinuxUserDictionary {
             let fields = line.components(separatedBy: "\t")
             guard fields.count >= 2, !fields[0].isEmpty else { continue }
             entries.append(Entry(text: fields[0], code: fields[1],
-                                 weight: fields.count >= 3 && !fields[2].isEmpty ? fields[2] : "100"))
+                                 weight: fields.count >= 3 && !fields[2].isEmpty ? fields[2] : Entry.defaultWeight))
         }
         return entries
     }

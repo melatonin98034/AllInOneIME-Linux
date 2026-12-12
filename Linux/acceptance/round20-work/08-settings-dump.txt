@@ -1,0 +1,40 @@
+allinoneime-settings | frame | 'AllInOneIME Settings' ext=(29, 19, 662, 861) sensitive=True
+allinoneime-settings | page tab | 'AI' ext=(61, 55, 30, 30) sensitive=True
+allinoneime-settings | label | "AllInOneIME Cloud and Apple Intelligence aren't offered on Linux." ext=(114, 141, 404, 19) sensitive=True
+allinoneime-settings | combo box | 'anthropic' ext=(114, 99, 404, 34) sensitive=True
+allinoneime-settings | label | 'Provider' ext=(51, 99, 53, 34) sensitive=True
+allinoneime-settings | combo box | 'default' ext=(202, 393, 458, 34) sensitive=True
+allinoneime-settings | text | '' ext=(202, 393, 422, 34) sensitive=True text='default'
+allinoneime-settings | label | 'AWS profile (Bedrock)' ext=(60, 393, 132, 34) sensitive=True
+allinoneime-settings | label | 'Not set' ext=(202, 366, 458, 19) sensitive=True
+allinoneime-settings | password text | '' ext=(202, 324, 269, 34) sensitive=True text=''
+allinoneime-settings | push button | 'Save key' ext=(477, 324, 87, 34) sensitive=True
+allinoneime-settings | push button | 'Clear key' ext=(570, 324, 90, 34) sensitive=True
+allinoneime-settings | label | 'API key' ext=(60, 324, 132, 34) sensitive=True
+allinoneime-settings | text | '' ext=(202, 282, 458, 34) sensitive=True text=''
+allinoneime-settings | label | 'Base URL' ext=(60, 282, 132, 34) sensitive=True
+allinoneime-settings | text | '' ext=(202, 240, 458, 34) sensitive=True text=''
+allinoneime-settings | label | 'Model' ext=(60, 240, 132, 34) sensitive=True
+allinoneime-settings | combo box | 'anthropic' ext=(202, 198, 458, 34) sensitive=True
+allinoneime-settings | label | 'Edit' ext=(60, 198, 132, 34) sensitive=True
+allinoneime-settings | label | 'Provider settings' ext=(51, 170, 105, 19) sensitive=True
+allinoneime-settings | radio button | 'The AI provider above' ext=(60, 474, 608, 23) sensitive=True
+allinoneime-settings | radio button | 'Claude Code (its own session)' ext=(60, 501, 608, 23) sensitive=True
+allinoneime-settings | radio button | 'Codex (its own session)' ext=(60, 528, 608, 23) sensitive=True
+allinoneime-settings | radio button | 'Antigravity (its own session)' ext=(60, 555, 608, 23) sensitive=True
+allinoneime-settings | radio button | 'Kiro (its own session)' ext=(60, 582, 608, 23) sensitive=True
+allinoneime-settings | label | 'Questions (@question) go to' ext=(51, 446, 174, 19) sensitive=True
+allinoneime-settings | label | 'Suggest the rest of the sentence, in grey' ext=(60, 653, 249, 26) sensitive=True
+allinoneime-settings | toggle button | '' ext=(319, 653, 50, 26) sensitive=True
+allinoneime-settings | label | 'At each pause in typing, what is before the caret is asked of the provider chosen above (Tab puts the suggestion in). With AllInOneIME Cloud or Apple picked on the Mac it stays on that Mac; neither is offered here.' ext=(60, 683, 600, 57) sensitive=True
+allinoneime-settings | label | 'Autocomplete (续写)' ext=(51, 624, 125, 20) sensitive=True
+allinoneime-settings | push button | 'Save AI settings' ext=(51, 759, 618, 34) sensitive=True
+allinoneime-settings | push button | 'Test connection' ext=(51, 803, 130, 34) sensitive=True
+allinoneime-settings | label | '' ext=(189, 803, 480, 34) sensitive=True
+allinoneime-settings | page tab | 'General' ext=(123, 55, 49, 30) sensitive=True
+allinoneime-settings | page tab | 'Dictionary' ext=(204, 55, 63, 30) sensitive=True
+allinoneime-settings | page tab | 'Commands' ext=(299, 55, 69, 30) sensitive=True
+allinoneime-settings | page tab | 'This Week' ext=(400, 55, 62, 30) sensitive=True
+allinoneime-settings | page tab | 'More' ext=(494, 55, 33, 30) sensitive=True
+allinoneime-settings | page tab | 'About' ext=(559, 55, 38, 30) sensitive=True
+allinoneime-settings | label | '' ext=(40, 846, 640, 19) sensitive=True

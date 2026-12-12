@@ -65,13 +65,17 @@ public enum LinuxRimeFollow {
         let wanted = Written(ids: config.fuzzyPinyin, characters: config.typedChinese,
                              scheme: config.typedPinyin, shapeCode: config.typedShapeCode)
         var acted = false
-        if state.withLock({ $0.written }) != wanted {
+        let previous = state.withLock { $0.written }
+        if previous != wanted {
             // Both changes at once are both acted on: the write's own redeploy covers the
             // dictionaries too, and where the write needed none, the dictionaries' is still owed —
             // never swallowed by the settings branch.
             let outcome = write(wanted)
             acted = outcome.landed
-            if dictionariesChanged, !outcome.redeployed, outcome.landed {
+            if (dictionariesChanged || Self.redeployOwed(
+                    previousScheme: previous?.scheme, wantedScheme: wanted.scheme,
+                    writeRedeployed: outcome.redeployed, landed: outcome.landed)),
+               !outcome.redeployed, outcome.landed {
                 RimeServiceLinux.shared.redeploy()
             }
         } else if dictionariesChanged {
@@ -81,6 +85,24 @@ public enum LinuxRimeFollow {
             acted = true
         }
         if acted { state.withLock { $0.dictionaries = stamp } }
+    }
+
+    /// Whether a scheme change still owes a deployment the write didn't
+    /// queue: the schema list and the patch can both already say what the
+    /// new scheme wants (the list written by an earlier pick, the patch
+    /// unchanged) while the scheme itself was never compiled — its
+    /// selection then fails, and the field types as before until IBus
+    /// restarts and the first deployment compiles the folder (round 18).
+    /// A scheme picked in the settings therefore deploys again on its
+    /// own account. Not on the first follow after a start (`previous`
+    /// nil): the start's own deployment already compiles the folder as
+    /// `prepareUserFolder` left it, and redeploying at every first focus
+    /// would hold the first typing of every launch. Not where the write
+    /// didn't land either: the next focus tries the write again first.
+    static func redeployOwed(previousScheme: PinyinScheme?, wantedScheme: PinyinScheme,
+                             writeRedeployed: Bool, landed: Bool) -> Bool {
+        landed && !writeRedeployed
+            && previousScheme != nil && previousScheme != wantedScheme
     }
 
     /// `follow` off the caller's thread, coalesced: what a focus asks for, so no key waits for the
@@ -207,6 +229,36 @@ public enum LinuxRimeFollow {
     /// second still stamps differently where the filesystem keeps it.
     private static func stampTime(_ info: stat) -> String {
         "\(info.st_mtim.tv_sec).\(info.st_mtim.tv_nsec)"
+    }
+
+    /// The dictionaries as they stand when the service starts its first
+    /// deployment (`RimeServiceLinux.startClaimed`, before it): that
+    /// deployment compiles the folder as it then is, so this stamp is
+    /// what it holds, and an entry added while it compiles or after it
+    /// is a change `follow` redeploys for at the next focus. Without
+    /// it the first focus only recorded the stamp (the nil case in
+    /// `follow`), and an entry added between the start and that focus
+    /// was never deployed until a further change or a restart.
+    public static func noteDictionariesAtStart() {
+        let stamp = dictionariesStamp()
+        state.withLock { $0.dictionaries = stamp }
+    }
+
+    /// A cheap stamp of the personal dictionaries for a key's thread:
+    /// the store manifest's size and modification time (the manifest is
+    /// written last on every import or removal, so it moves with each
+    /// change), or "absent". `follow`'s full stamp hashes the tables,
+    /// which no key may wait for; this only says whether `followAsync`
+    /// is worth asking for while a field keeps the focus.
+    public static func manifestStamp(userDir: URL = LinuxPaths.rimeUserDir) -> String {
+        let manifest = userDir.appendingPathComponent(
+            "allinoneime_personal/manifest.json")
+        guard let attributes = try? FileManager.default
+            .attributesOfItem(atPath: manifest.path),
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date
+        else { return "absent" }
+        return "\(size.int64Value):\(modified.timeIntervalSince1970)"
     }
 
     /// Forgets what was written (`follow` writes it anew at the next focus): a test's, and a caller that

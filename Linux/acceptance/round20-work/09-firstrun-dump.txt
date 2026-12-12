@@ -1,0 +1,14 @@
+allinoneime-firstrun | frame | 'Welcome to AllInOneIME' ext=(0, 0, 562, 912) sensitive=True
+allinoneime-firstrun | label | "Four steps and you're typing" ext=(15, 36, 532, 28) sensitive=True
+allinoneime-firstrun | label | 'In GNOME Settings → Keyboard → Input Sources, add “Chinese” → “AllInOneIME”, or run ibus-setup and add it under Input Method. Then pick it from the keyboard menu in the top bar.' ext=(24, 104, 514, 57) sensitive=True
+allinoneime-firstrun | label | '1 · Add AllInOneIME to your input sources' ext=(15, 76, 257, 19) sensitive=True
+allinoneime-firstrun | push button | 'Open ibus-setup' ext=(15, 182, 135, 34) sensitive=True
+allinoneime-firstrun | label | 'AllInOneIME keeps API keys in the desktop keyring (Secret Service), never in a file. Checking your keyring…' ext=(24, 256, 514, 38) sensitive=True
+allinoneime-firstrun | label | '2 · Your keyring keeps the AI keys' ext=(15, 228, 207, 19) sensitive=True
+allinoneime-firstrun | label | 'Typing needs no account at all. The @ commands (@improve, @question…) ask an AI provider: bring a key (OpenAI, Anthropic, Gemini) or an AWS profile for Bedrock, and put it in Settings → AI.' ext=(24, 355, 514, 57) sensitive=True
+allinoneime-firstrun | label | '3 · Connect an AI (only for the @ commands)' ext=(15, 327, 272, 19) sensitive=True
+allinoneime-firstrun | push button | 'Open Settings → AI' ext=(15, 433, 152, 34) sensitive=True
+allinoneime-firstrun | label | "Pick AllInOneIME from the keyboard menu, click the field, and type nihao — the candidates appear as you type; Space takes the first. Then type @ and a command's name to see the @ commands. Chinese and English are both on for a new install and fields start in Chinese, so pinyin types at once; to change that, tick the input languages and pick the start input in Settings → General." ext=(24, 507, 514, 95) sensitive=True
+allinoneime-firstrun | label | '4 · Try typing' ext=(15, 479, 80, 19) sensitive=True
+allinoneime-firstrun | text | '' ext=(15, 623, 532, 34) sensitive=True text=''
+allinoneime-firstrun | push button | 'Done' ext=(15, 669, 532, 34) sensitive=True

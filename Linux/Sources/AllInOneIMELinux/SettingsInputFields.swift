@@ -113,13 +113,37 @@ extension SettingsSupport {
 
     // MARK: Applying a choice (the CLI commands' writes)
 
+    /// The characters a scheme picks with it where none was picked before
+    /// (Zhuyin's Taiwan, Quick's Hong Kong); nil for the schemes that pick
+    /// none. The settings window's scheme picker follows the same rule.
+    public static func automaticCharacters(for scheme: PinyinScheme) -> ChineseCharacters? {
+        switch scheme {
+        case .zhuyin: return .taiwan
+        case .quick: return .hongkong
+        default: return nil
+        }
+    }
+
     /// How Chinese is typed, picked: `SettingsStore.setPinyinScheme`'s write, Zhuyin's and
     /// Quick's characters picked with them where none was picked before.
+    /// Leaving Zhuyin or Quick for a scheme that picks no characters of its
+    /// own also puts back the characters that scheme had picked with it
+    /// (Hong Kong's after Quick, Taiwan's after Zhuyin): they were the
+    /// scheme's, not a choice the user made for full pinyin, and leaving
+    /// them standing typed Hong Kong traditional until Characters was
+    /// reset by hand (round 18). Characters other than the leaving
+    /// scheme's own — picked by hand, Simplified above all — stay, and so
+    /// do they between Zhuyin and Quick, as before.
     public static func applyPinyinScheme(_ scheme: PinyinScheme, to config: inout Config) {
+        let leaving = config.typedPinyin
+        if automaticCharacters(for: scheme) == nil,
+           let automatic = automaticCharacters(for: leaving),
+           config.chineseCharacters == automatic {
+            config.chineseCharacters = nil
+        }
         config.pinyinScheme = scheme.setting
         if config.chineseCharacters == nil {
-            if scheme == .zhuyin { config.chineseCharacters = .taiwan }
-            if scheme == .quick { config.chineseCharacters = .hongkong }
+            config.chineseCharacters = automaticCharacters(for: scheme)
         }
     }
 

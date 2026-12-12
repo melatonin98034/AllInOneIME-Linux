@@ -415,11 +415,11 @@ recorded) and, at the pass's end, the rebuilt package awaiting a fresh clean-sta
 (since run and passed, round 13). Each ◐ names its reason in
 the gaps above.
 
-**Settings — 55 spots: ✓ 33 · ◐ 20 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
+**Settings — 55 spots: ✓ 34 · ◐ 19 · eco 2 · ✗ 0** (round 14's settings controls: the scheme,
 characters, layout, output-language, fuzzy, removed-candidate, English-word, AWS-profile and
 Rime-folder spots gained their window controls + CLI/dump fields, desktop-verified round 14;
 interfaceLanguage ✓ within the owner-confirmed Chinese/English scope, 2026-12-10, gap 4)
-- Common (9): inputLanguages ✓ · pinyinScheme ◐ (round 18: runtime scheme switch did not take effect until IBus restart, despite “takes effect without restarting”) · chineseCharacters ✓ · switchKey ◐ ·
+- Common (9): inputLanguages ✓ · pinyinScheme ✓ (round 20: runtime Full→Xiaohe→Quick→Full switching live without IBus restart, held keys replayed, characters reset to follow-system) · chineseCharacters ✓ · switchKey ◐ ·
   candidateLayout ✓ · magicKey ✓ · outputLanguages ✓ · clipboardHistory ◐ (no targets tool → not recorded, gap 6) · autocomplete ✓
 - Input & keys (7): fuzzyPinyin ✓ · personalDictionaries ✓ · removedCandidates ✓ ·
   textReplacements eco · englishWords ✓ · codingLanguage ◐ · actionKey ◐ (presets in the window;
@@ -445,17 +445,17 @@ interfaceLanguage ✓ within the owner-confirmed Chinese/English scope, 2026-12-
 - Built in (14): improve ◐ · translate ◐ (the AI pipeline's ◐ below: cloud endpoint unverified, gap 1) · question ◐ (CLI answers unverified signed-in, gap 2) ·
   agent ◐ (background/hand-off gated on sign-in, gap 9) · open ◐ (content index bounded, gap 7) ·
   reply ◐ · note ◐ (Notion target resolvable in the window since round 14; a real token unverified, gap 8) · reminder ◐ (timed Chinese reminder stored with correct due round 19; notification bubble unproved, no server in VM) · js ✓ (round 19: `--run-js` dispatched to QuickJS, 6*7+1→43 live) · tasks ◐ · settings ✓ (round 19: spawn cwd fixed, opens live) · imessage eco · reportIssue ◐ · stats ✓ (round 19: opens This Week page live)
-- Plus (5): edit ◐ (round 18: `@edit` is not offered as a command; it filtered to Open Mousepad/Translate/Improve/Ask AI) · custom ✓ · plugin ◐ · script ◐ · snippet ✓
+- Plus (5): edit ◐ (round 20: `@edit` is offered in the list and rewrites the text typed after it; the Mac's selection-plus-instruction semantics still need Core, so ◐ stands) · custom ✓ · plugin ◐ · script ◐ · snippet ✓
 
-**Input behaviour — 40: ✓ 22 · ◐ 18 · eco 0 · ✗ 0**
-- ✓: full pinyin · shuangpin · the English word engine · candidate paging (index proof below) ·
+**Input behaviour — 40: ✓ 24 · ◐ 16 · eco 0 · ✗ 0**
+- ✓: full pinyin · shuangpin · the schema list following the config (round 20: runtime switches live) · background deployment (round 20: letters and Space held during deployment replay in order) · the English word engine · candidate paging (index proof below) ·
   number selection · candidate deletion by right-click · candidate deletion by ⌃⌦ · deleted
   candidates persisting · word learning · the fuzzy-pinyin patch · the simplified/traditional patch (國家 typed round 14) · notices (the reminder's/agent's own words over D-Bus, round 14) · drafts kept across focus · the Magic Key list and its filtering ·
   per-command panels · on-device recognition (file-source
   verified, gap 5) · session timers · copy/open outputs · the clipboard panel for texts (round 19: records, opens, picks, commits live) · English word learning · the
-  password-field rule (password/PIN/private unread; round 19 widened rule 1: untyped field whose client volunteers surrounding text may have selection read — pending owner confirmation, gap 3) · Quick （速成； ✓ on the condition its data is present — it ships in
+  password-field rule (password/PIN/private unread; round 19 widened rule 1: untyped field whose client volunteers surrounding text may have selection read — confirmed by the owner 2026-12-12, gap 3) · Quick （速成； ✓ on the condition its data is present — it ships in
   the package's shared rime folder, gap 13; a pack-only install without the staged data has no Quick)
-- ◐: the schema list following the config (round 18: Full→Xiaohe and Quick→Full needed IBus restart) · background deployment (round 18: letters held during deployment were lost on Space) · Zhuyin · Wubi · learned-word sync (manual only) · the
+- ◐: Zhuyin · Wubi · learned-word sync (manual only) · the
   shape-code patch · hands-free voice · the status menu (the IBus panel's, not our own) · the
   panel's input line (an IBus preedit) · composition over the XIM bridge (GTK XIM clients compose
   and commit; native Xt/Xlib XIM clients still receive Latin only — IBus's bridge, not the shell) ·
@@ -503,8 +503,8 @@ GNOME panel remains in the unverified scope at the top.)
 - ◐: an updater (check verified; installs arrive as packages, gap 13)
 - eco: the permission Doctor
 
-**Total — 148 items: ✓ 76 aligned · ◐ 66 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
-(33 + 5 + 22 + 10 + 6 = 76; 20 + 13 + 18 + 14 + 1 = 66; Round 19 fixed the 7 round-18 blockers and moved 6 back to ✓ (js, settings, stats, clipboard panel, clipboard history store, reminder store): 70 + 6 = 76, 72 − 6 = 66. pinyinScheme stays ◐ (runtime switching still needs IBus restart), reminder firing stays ◐ (bubble unproved). 70 + 72 + 5 + 1 = 148. Round 18's real-user desktop test moved 12 items from ✓ to ◐: pinyinScheme; reminder, js, settings, stats, edit; schema-list following config, background deployment, clipboard panel for texts; clipboard history store, reminder store, reminder firing. See ACCEPTANCE.md round 18. Round 13 moved
+**Total — 148 items: ✓ 79 aligned · ◐ 63 partial · eco 5 ecosystem-only · ✗ 1 still missing.**
+(34 + 5 + 24 + 10 + 6 = 79; 19 + 13 + 16 + 14 + 1 = 63; Round 20 fixed the 7 round-18 "hard to use" items and 3 small defects and moved 3 back to ✓ (pinyinScheme, schema list following config, background deployment — runtime switching and held-key replay live without IBus restart): 76 + 3 = 79, 66 − 3 = 63. edit stays ◐ (offered and rewrites typed text; selection semantics need Core), reminder firing stays ◐ (bubble unproved). Round 19 fixed the 7 round-18 blockers and moved 6 back to ✓ (js, settings, stats, clipboard panel, clipboard history store, reminder store): 70 + 6 = 76, 72 − 6 = 66. 70 + 72 + 5 + 1 = 148. Round 18's real-user desktop test moved 12 items from ✓ to ◐: pinyinScheme; reminder, js, settings, stats, edit; schema-list following config, background deployment, clipboard panel for texts; clipboard history store, reminder store, reminder firing. See ACCEPTANCE.md round 18. Round 13 moved
 the `.deb`, the uninstall path and the clean-state acceptance from ◐ to ✓ (64 + 3 = 67);
 round 14 moved 13 more (the settings controls above, reminder + its firing + notices on the
 D-Bus notification path, and the simplified/traditional patch): 67 + 13 = 80, 75 − 13 = 62.

@@ -65,7 +65,41 @@ public enum LinuxConfigAdapt {
             config.inputLanguages = [.chinese, .english]
             config.defaultInput = .chinese
         }
+        // `@edit` in the command list (round 18, item 11): the core's
+        // `Command.edit` is never offered there — the composer starts it
+        // itself on a selection — so typing `@edit` filtered the list to
+        // unrelated rows (Open Mousepad, Translate, …) and the name a user
+        // reasonably expects did nothing. The list is the core's catalog
+        // of the config's custom commands, so Linux's equivalent is one
+        // such command, supplied here where the engine reads the config
+        // (the file is never rewritten, and Settings never lists it as
+        // the user's own): a prompt command that rewrites the text typed
+        // after it. A user's own `edit` command, defined in Settings,
+        // is theirs and stands instead. With a selection the core's own
+        // edit row still comes first as before; this only makes the
+        // typed name find a command that does the same kind of work.
+        if !config.customCommands.contains(where: { $0.name.lowercased() == "edit" }) {
+            config.customCommands.append(CustomCommand(
+                name: "edit", type: .prompt,
+                summary: "Rewrite the text you type",
+                prompt: "Rewrite the user's text, keeping its language, meaning and tone, "
+                    + "and fixing wording, grammar and clarity. "
+                    + "Answer with the rewritten text only, nothing else."))
+        }
         return config
+    }
+}
+
+/// What the Magic Key list offers on Linux, where the core's catalog
+/// alone left two names unfindable (round 18, item 11): `@agent` hidden
+/// while its agent CLI isn't installed, and `@edit` never in the list
+/// (`LinuxConfigAdapt` supplies it). The pure half of the first: a
+/// command whose program is named is offered whether the program is
+/// installed or not — running it says so where it runs — except
+/// `@imessage`'s Messages.app, which has no Linux sender behind it.
+public enum LinuxCommandList {
+    public static func programOffered(_ program: String) -> Bool {
+        !program.isEmpty && program != "/System/Applications/Messages.app"
     }
 }
 

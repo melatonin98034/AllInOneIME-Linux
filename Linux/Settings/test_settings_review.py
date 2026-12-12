@@ -82,17 +82,170 @@ class Window(Widget):
     def set_title(self, text):
         self._text = text
 
+    def get_focus(self):
+        return getattr(self, "_focus", None)
+
 
 class Dialog(Widget):
     pass
 
 
 class Entry(Widget):
+    """A GtkEntry stand-in with the editable behaviour the window
+    relies on: text (the real text, even when visibility is off for a
+    password field), cursor position and selection in characters, and
+    `delete_text`. `get_selection_bounds` answers () with no selection
+    and (start, end) with one, as PyGObject does."""
+
+    def __init__(self, label=None, **_kw):
+        super().__init__(label)
+        self._position = len(self._text)
+        self._selection = None
+        self._visibility = True
+        self._editable = True
+        self.emitted = []
+
+    def set_text(self, text):
+        super().set_text(text)
+        self._position = len(text)
+        self._selection = None
+
     def get_placeholder_text(self):
         return getattr(self, "_placeholder", "")
 
     def set_placeholder_text(self, text):
         self._placeholder = text
+
+    def get_position(self):
+        return self._position
+
+    def set_position(self, position):
+        if position < 0:
+            position = len(self._text)
+        self._position = min(position, len(self._text))
+        self._selection = None
+
+    def select_region(self, start, end):
+        if end < 0:
+            end = len(self._text)
+        self._selection = (min(start, end), max(start, end)) \
+            if start != end else None
+        self._position = end
+
+    def get_selection_bounds(self):
+        return self._selection or ()
+
+    def delete_text(self, start, end):
+        if end < 0:
+            end = len(self._text)
+        self._text = self._text[:start] + self._text[end:]
+        if self._position >= end:
+            self._position -= end - start
+        elif self._position > start:
+            self._position = start
+        self._selection = None
+
+    def set_visibility(self, visibility):
+        self._visibility = visibility
+
+    def get_visibility(self):
+        return self._visibility
+
+    def set_editable(self, editable):
+        self._editable = editable
+
+    def get_editable(self):
+        return self._editable
+
+    def emit(self, signal, *args):
+        self.emitted = getattr(self, "emitted", []) + [(signal,) + args]
+
+
+class TextIter:
+    def __init__(self, offset):
+        self._offset = offset
+
+    def get_offset(self):
+        return self._offset
+
+
+class TextBuffer:
+    """A GtkTextBuffer stand-in: text, cursor and selection in
+    character offsets, iters carrying just their offset."""
+
+    def __init__(self):
+        self._text = ""
+        self._cursor = 0
+        self._selection = None
+
+    def set_text(self, text):
+        self._text = text
+        self._cursor = 0
+        self._selection = None
+
+    def get_start_iter(self):
+        return TextIter(0)
+
+    def get_end_iter(self):
+        return TextIter(len(self._text))
+
+    def get_bounds(self):
+        return self.get_start_iter(), self.get_end_iter()
+
+    def get_text(self, start, end, _include_hidden=True):
+        return self._text[start.get_offset():end.get_offset()]
+
+    def get_iter_at_offset(self, offset):
+        return TextIter(max(0, min(offset, len(self._text))))
+
+    def get_insert(self):
+        return "insert"
+
+    def get_iter_at_mark(self, _mark):
+        return TextIter(self._cursor)
+
+    def place_cursor(self, where):
+        self._cursor = where.get_offset()
+        self._selection = None
+
+    def select_range(self, insert, bound):
+        start, end = sorted((insert.get_offset(), bound.get_offset()))
+        self._selection = (start, end) if start != end else None
+        self._cursor = insert.get_offset()
+
+    def get_selection_bounds(self):
+        if self._selection is None:
+            return ()
+        return TextIter(self._selection[0]), TextIter(self._selection[1])
+
+    def delete(self, start, end):
+        first, last = start.get_offset(), end.get_offset()
+        self._text = self._text[:first] + self._text[last:]
+        if self._cursor >= last:
+            self._cursor -= last - first
+        elif self._cursor > first:
+            self._cursor = first
+        self._selection = None
+
+
+class TextView(Widget):
+    def __init__(self, label=None, **_kw):
+        super().__init__(label)
+        self._buffer = TextBuffer()
+        self._editable = True
+        self.emitted = []
+
+    def get_buffer(self):
+        return self._buffer
+
+    def set_editable(self, editable):
+        self._editable = editable
+
+    def get_editable(self):
+        return self._editable
+
+    def emit(self, signal, *args):
+        self.emitted = getattr(self, "emitted", []) + [(signal,) + args]
 
 
 class ComboBoxText(Widget):
@@ -197,12 +350,17 @@ def install_gtk_stub():
     repository = types.ModuleType("gi.repository")
     gtk = types.SimpleNamespace(
         Label=Label, Frame=Frame, Window=Window, Dialog=Dialog, Entry=Entry,
+        TextView=TextView,
         ComboBoxText=ComboBoxText, Notebook=Notebook, Switch=GtkSwitch,
         Align=types.SimpleNamespace(START="start", CENTER="center", END="end"))
     glib = types.SimpleNamespace(timeout_add=lambda *_a: 1,
                                  idle_add=lambda fn: fn())
+    gdk = types.SimpleNamespace(
+        KEY_q=0x71, KEY_Q=0x51, KEY_w=0x77, KEY_W=0x57,
+        ModifierType=types.SimpleNamespace(CONTROL_MASK=4, SHIFT_MASK=1))
     repository.Gtk = gtk
     repository.GLib = glib
+    repository.Gdk = gdk
     gi.repository = repository
     sys.modules["gi"] = gi
     sys.modules["gi.repository"] = repository
@@ -777,6 +935,309 @@ class NewCopyTranslationTest(unittest.TestCase):
                      "Chinese, so pinyin types at once; uncheck Chinese (or set Start "
                      "input to English) if you type English only."):
             self.assertIn(text, settings.ZH)
+
+
+class SettingsCloseTest(unittest.TestCase):
+    """Round 18 item 15: the settings window's close paths — the window
+    manager's button (delete-event) and Ctrl+Q — destroy the window,
+    whose destroy ends the process; other keys don't."""
+
+    def window(self):
+        window = bare_window()
+        window.destroyed = False
+        window.destroy = lambda: setattr(window, "destroyed", True)
+        return window
+
+    def test_delete_event_destroys(self):
+        window = self.window()
+        self.assertTrue(window.on_delete_event(window, None))
+        self.assertTrue(window.destroyed)
+
+    def test_ctrl_q_destroys_and_other_keys_do_not(self):
+        gdk = settings.Gdk
+        ctrl = gdk.ModifierType.CONTROL_MASK
+        for keyval, state, closes in (
+                (gdk.KEY_q, ctrl, True),
+                (gdk.KEY_Q, ctrl | gdk.ModifierType.SHIFT_MASK, True),
+                (gdk.KEY_q, 0, False),
+                (gdk.KEY_w, ctrl, False)):  # Ctrl+W, no field focused: not taken
+            window = self.window()
+            event = types.SimpleNamespace(keyval=keyval, state=state)
+            self.assertEqual(window.on_key_press(window, event), closes)
+            self.assertEqual(window.destroyed, closes)
+
+    def press_ctrl_w(self, field, shift=False):
+        window = self.window()
+        window._focus = field
+        gdk = settings.Gdk
+        state = gdk.ModifierType.CONTROL_MASK
+        if shift:
+            state |= gdk.ModifierType.SHIFT_MASK
+        event = types.SimpleNamespace(
+            keyval=gdk.KEY_W if shift else gdk.KEY_w, state=state)
+        self.assertTrue(window.on_key_press(window, event))
+        self.assertFalse(window.destroyed)
+        # The deletion is computed from the text, never delegated to
+        # the field's `delete-from-cursor`: a password entry answers
+        # that by clearing the whole field, a text view not at all.
+        self.assertEqual(field.emitted, [])
+        return window
+
+    @staticmethod
+    def entry(text, position=None, password=False):
+        field = Entry()
+        field.set_text(text)
+        field.set_visibility(not password)
+        field.set_position(len(text) if position is None else position)
+        return field
+
+    @staticmethod
+    def text_view(text, position=None):
+        field = TextView()
+        buffer = field.get_buffer()
+        buffer.set_text(text)
+        buffer.place_cursor(buffer.get_iter_at_offset(
+            len(text) if position is None else position))
+        return field
+
+    @staticmethod
+    def view_text(field):
+        buffer = field.get_buffer()
+        return buffer.get_text(*buffer.get_bounds(), True)
+
+    @staticmethod
+    def view_cursor(field):
+        buffer = field.get_buffer()
+        return buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+
+    def test_ctrl_w_password_entry_deletes_only_the_last_word(self):
+        # Round 20's follow-up, on the real window: the API key field
+        # (visibility off) answered the field's own word delete by
+        # clearing everything — "hello world" and "aaa bbb ccc" both
+        # went from their dots to none. Only the last word goes, as
+        # in a plain entry, leaving the space before it.
+        for text, left in (("hello world", "hello "),
+                           ("aaa bbb ccc", "aaa bbb ")):
+            field = self.entry(text, password=True)
+            self.press_ctrl_w(field)
+            self.assertEqual(field.get_text(), left)
+            self.assertEqual(field.get_position(), len(left))
+
+    def test_ctrl_w_plain_entry_deletes_the_word_before_the_cursor(self):
+        # The plain entry's own Ctrl+Backspace result, kept: the word
+        # goes, the space or punctuation before it stays; trailing
+        # spaces go with the word; mid-word, only up to the cursor.
+        for text, position, left, cursor in (
+                ("hello world", None, "hello ", 6),
+                ("hello world ", None, "hello ", 6),
+                ("sk-proj-abc123", None, "sk-proj-", 8),
+                ("hello world", 8, "hello rld", 6),
+                ("hello world", 6, "world", 0)):
+            field = self.entry(text, position)
+            self.press_ctrl_w(field)
+            self.assertEqual(field.get_text(), left, text)
+            self.assertEqual(field.get_position(), cursor, text)
+
+    def test_ctrl_w_text_view_deletes_the_word_before_the_cursor(self):
+        field = self.text_view("hello world")
+        self.press_ctrl_w(field)
+        self.assertEqual(self.view_text(field), "hello ")
+        self.assertEqual(self.view_cursor(field), 6)
+        field = self.text_view("line one\nline two")
+        self.press_ctrl_w(field)
+        self.assertEqual(self.view_text(field), "line one\nline ")
+        self.assertEqual(self.view_cursor(field), 14)
+
+    def test_ctrl_w_deletes_the_selection_instead_of_a_word(self):
+        field = self.entry("hello world", password=True)
+        field.select_region(2, 8)
+        self.press_ctrl_w(field)
+        self.assertEqual(field.get_text(), "herld")
+        self.assertEqual(field.get_position(), 2)
+        self.assertEqual(field.get_selection_bounds(), ())
+        field = self.text_view("hello world")
+        buffer = field.get_buffer()
+        buffer.select_range(buffer.get_iter_at_offset(8),
+                            buffer.get_iter_at_offset(2))
+        self.press_ctrl_w(field)
+        self.assertEqual(self.view_text(field), "herld")
+        self.assertEqual(self.view_cursor(field), 2)
+        self.assertEqual(buffer.get_selection_bounds(), ())
+
+    def test_ctrl_w_at_the_start_deletes_nothing(self):
+        # No word before the cursor: the key is still the field's
+        # (taken, window stays open), the text stands.
+        field = self.entry("hello world", position=0, password=True)
+        self.press_ctrl_w(field)
+        self.assertEqual(field.get_text(), "hello world")
+        self.assertEqual(field.get_position(), 0)
+        field = self.text_view("hello world", position=0)
+        self.press_ctrl_w(field)
+        self.assertEqual(self.view_text(field), "hello world")
+        self.assertEqual(self.view_cursor(field), 0)
+
+    def test_ctrl_w_chinese_deletes_one_character(self):
+        # No spaces to bound a Chinese word by, and no segmentation
+        # to guess one with: a character at a time, rather than the
+        # whole run the field's own word delete takes.
+        for text, left in (("你好世界", "你好世"),
+                           ("hello 世界", "hello 世"),
+                           ("世界hello", "世界")):
+            field = self.entry(text)
+            self.press_ctrl_w(field)
+            self.assertEqual(field.get_text(), left, text)
+            self.assertEqual(field.get_position(), len(left), text)
+
+    def test_ctrl_w_shift_still_deletes_and_plain_w_types(self):
+        # GtkEntry binds no Ctrl+W of its own (round 20: the API key
+        # field's dots stood unchanged), so the window answers it;
+        # Shift/Caps Lock with it still deletes, plain w is typing,
+        # and a field that can't be edited keeps its text.
+        field = self.entry("hello world")
+        self.press_ctrl_w(field, shift=True)
+        self.assertEqual(field.get_text(), "hello ")
+        window = self.window()
+        window._focus = field
+        event = types.SimpleNamespace(keyval=settings.Gdk.KEY_w, state=0)
+        self.assertFalse(window.on_key_press(window, event))
+        self.assertEqual(field.get_text(), "hello ")
+        field = self.entry("hello world")
+        field.set_editable(False)
+        self.press_ctrl_w(field)
+        self.assertEqual(field.get_text(), "hello world")
+
+
+class FirstRunKeyringProbeTest(unittest.TestCase):
+    """Round 18 item 14: a just-created, still-locked keyring (the no-PAM
+    first run) is retried and named as locked with an unlock-and-recheck
+    fix, told apart from no keyring at all."""
+
+    def firstrun(self):
+        # The saved interface language pinned to English, as
+        # FirstRunLanguageTest pins it, so the words asserted are English
+        # whatever this machine's own config says.
+        old = {k: os.environ.get(k) for k in ("AIOIME_CONFIG", "LANG",
+                                              "LC_ALL", "LC_MESSAGES")}
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = pathlib.Path(tmp) / "allinoneime-config"
+            tool.write_text("#!/bin/sh\necho 'interface language: en'\n")
+            tool.chmod(0o755)
+            os.environ["AIOIME_CONFIG"] = str(tool)
+            os.environ["LANG"] = "en_US.UTF-8"
+            os.environ.pop("LC_ALL", None)
+            os.environ.pop("LC_MESSAGES", None)
+            try:
+                return load_module("allinoneime_firstrun_probe",
+                                   "allinoneime-firstrun")
+            finally:
+                for key, value in old.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+    @staticmethod
+    def scripted(*stores):
+        """A `secret-tool` stand-in: each store answers the next scripted
+        (returncode, stderr); lookup reads the probe back; clear works."""
+        calls = []
+
+        def run(argv, **_kw):
+            calls.append(argv[1])
+            if argv[1] == "store":
+                code, err = stores[min(calls.count("store") - 1,
+                                       len(stores) - 1)]
+                return types.SimpleNamespace(returncode=code, stdout="",
+                                             stderr=err)
+            if argv[1] == "lookup":
+                return types.SimpleNamespace(returncode=0, stdout="probe\n",
+                                             stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return run, calls
+
+    def test_locked_then_unlocked_answers_ok_after_retry(self):
+        module = self.firstrun()
+        run, calls = self.scripted(
+            (1, "secret-tool: Cannot create an item in a locked collection"),
+            (0, ""))
+        waits, retries = [], []
+        status, _detail = module.keyring_probe(
+            run=run, sleep=waits.append,
+            on_retry=lambda s, a: retries.append((s, a)))
+        self.assertEqual(status, module.KEYRING_OK)
+        self.assertEqual(calls.count("store"), 2)
+        self.assertEqual(retries, [(module.KEYRING_LOCKED, 1)])
+        self.assertEqual(len(waits), 1)
+
+    def test_still_locked_is_named_locked_with_the_fix(self):
+        module = self.firstrun()
+        run, calls = self.scripted(
+            (1, "secret-tool: Cannot create an item in a locked collection"))
+        status, _detail = module.keyring_probe(run=run, sleep=lambda _s: None)
+        self.assertEqual(status, module.KEYRING_LOCKED)
+        self.assertEqual(calls.count("store"), 3)
+        text = module.keyring_message(status)
+        self.assertIn("not unlocked yet", text)
+        self.assertIn("Check again", text)
+        self.assertNotIn("install gnome-keyring", text)
+
+    def test_no_service_is_unavailable_not_locked(self):
+        module = self.firstrun()
+        run, _calls = self.scripted(
+            (1, "secret-tool: The name org.freedesktop.secrets was not "
+                "provided by any .service files"))
+        status, _detail = module.keyring_probe(run=run, sleep=lambda _s: None)
+        self.assertEqual(status, module.KEYRING_UNAVAILABLE)
+        self.assertIn("install gnome-keyring",
+                      module.keyring_message(status))
+
+    def test_dismissed_prompt_is_not_reprompted(self):
+        module = self.firstrun()
+        run, calls = self.scripted(
+            (1, "secret-tool: The prompt was dismissed"))
+        status, _detail = module.keyring_probe(run=run, sleep=lambda _s: None)
+        self.assertEqual(status, module.KEYRING_LOCKED)
+        self.assertEqual(calls.count("store"), 1)
+
+    def test_missing_secret_tool_is_not_retried(self):
+        module = self.firstrun()
+        calls = []
+
+        def run(argv, **_kw):
+            calls.append(argv[1])
+            raise FileNotFoundError("secret-tool")
+        status, _detail = module.keyring_probe(run=run, sleep=lambda _s: None)
+        self.assertEqual(status, module.KEYRING_UNAVAILABLE)
+        self.assertEqual(calls.count("store"), 1)
+
+
+class CommandNameTest(unittest.TestCase):
+    """Round 18, item 13: a digit command name was first refused at
+    Save, and typing the name in a Chinese field garbled it. The
+    editor now refuses non-letters as typed and says so live."""
+
+    def test_name_problem(self):
+        problem = settings.CommandEditor.name_problem
+        self.assertIsNone(problem(""))
+        self.assertIsNone(problem("hello"))
+        self.assertIsNone(problem("Hello"))
+        self.assertIsNotNone(problem("hello8"))
+        self.assertIsNotNone(problem("123"))
+        self.assertIsNotNone(problem("你好"))
+        self.assertIsNotNone(problem("a" * 25))
+
+    def test_insert_refuses_digits_and_chinese(self):
+        editor = settings.CommandEditor.__new__(settings.CommandEditor)
+        stopped = []
+
+        class FakeEntry:
+            def stop_emission_by_name(self, name):
+                stopped.append(name)
+
+        editor.on_name_insert(FakeEntry(), "8", 1, 0)
+        editor.on_name_insert(FakeEntry(), "你", 1, 0)
+        editor.on_name_insert(FakeEntry(), "a", 1, 0)
+        self.assertEqual(stopped, ["insert-text", "insert-text"])
 
 
 if __name__ == "__main__":

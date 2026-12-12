@@ -40,6 +40,9 @@ final class LinuxContentIndex: @unchecked Sendable {
     /// into a fresh dictionary and swapped in under the lock; a query copies the reference under
     /// the lock and filters its snapshot, so a rebuild never races a search.
     private var texts: [String: String] = [:]
+    /// The folded texts' whole size, for `maxTotalBytes` as entries come
+    /// and go between builds (`add`, `remove`).
+    private var totalBytes = 0
     private let lock = NSLock()
     /// The directories never indexed, standardized: this shell's own config and data.
     private let excludedDirectories: [String]
@@ -68,19 +71,60 @@ final class LinuxContentIndex: @unchecked Sendable {
         var total = 0
         for file in found {
             guard built.count < Self.maxFiles, total < Self.maxTotalBytes else { break }
-            let url = URL(fileURLWithPath: file.path)
-            guard Self.textExtensions.contains(url.pathExtension.lowercased()),
-                  !FileSearchRanking.isNoise(file.path),
-                  !isExcluded(file.path),
-                  let data = Self.readBounded(file.path, limit: Self.maxFileBytes),
-                  total + data.count <= Self.maxTotalBytes,
-                  let text = String(data: data, encoding: .utf8)
+            guard let text = eligibleText(file.path),
+                  total + text.utf8.count <= Self.maxTotalBytes
             else { continue }
-            built[file.path] = Self.folded(text)
-            total += data.count
+            built[file.path] = text
+            total += text.utf8.count
         }
         lock.lock()
         texts = built
+        totalBytes = total
+        lock.unlock()
+    }
+
+    /// One file's text, folded, where it may be indexed at all (a text
+    /// extension, no noise, nothing hidden or the shell's own, a regular
+    /// file within the size bound, UTF-8): the build's and `add`'s one
+    /// judgement. Nil where it may not.
+    private func eligibleText(_ path: String) -> String? {
+        let url = URL(fileURLWithPath: path)
+        guard Self.textExtensions.contains(url.pathExtension.lowercased()),
+              !FileSearchRanking.isNoise(path),
+              !isExcluded(path),
+              let data = Self.readBounded(path, limit: Self.maxFileBytes),
+              let text = String(data: data, encoding: .utf8)
+        else { return nil }
+        return Self.folded(text)
+    }
+
+    /// A file the name index just gained (`LinuxOpenSearch`'s changed
+    /// folder re-read), indexed by content too where it is eligible and
+    /// the bounds have room: a note created a moment ago is findable by
+    /// what it says, not only by its name, without waiting for a rebuild.
+    func add(_ path: String) {
+        guard let text = eligibleText(path) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let replaced = texts[path]?.utf8.count ?? 0
+        guard texts[path] != nil || texts.count < Self.maxFiles,
+              totalBytes - replaced + text.utf8.count <= Self.maxTotalBytes
+        else { return }
+        texts[path] = text
+        totalBytes += text.utf8.count - replaced
+    }
+
+    /// Files the name index lost (deleted, or their folder was): their
+    /// text goes with them, so a content search never names a file that
+    /// is gone.
+    func remove(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        lock.lock()
+        for path in paths {
+            if let old = texts.removeValue(forKey: path) {
+                totalBytes -= old.utf8.count
+            }
+        }
         lock.unlock()
     }
 

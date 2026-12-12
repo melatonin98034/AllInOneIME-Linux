@@ -162,6 +162,25 @@ public final class RimeServiceLinux: @unchecked Sendable {  // its mutable state
         // Ended before the process's static destructors run, as the Mac's `RimeExit` registers:
         // an `exit()` that never came back through main still joins the deployment and finalizes.
         _ = Self.endsAtExit
+        // What the personal dictionaries hold as this deployment starts
+        // (`LinuxRimeFollow.noteDictionariesAtStart`): an entry added
+        // while it compiles, or after it, is then a change the next
+        // focus redeploys for — before, the first focus only recorded
+        // the stamp and an entry added since the start was never
+        // deployed until the next change or restart (round 18, item 12).
+        LinuxRimeFollow.noteDictionariesAtStart()
+        // A patch this app wrote in the second librime recorded for it
+        // is dated the next one, so this deployment compiles it anew
+        // instead of taking it for unchanged (`datePatches`, as the
+        // Mac's start does before its maintenance; only the redeploy
+        // path did it here, so a dictionary added and the engine
+        // restarted inside that second stayed uncompiled).
+        do {
+            try PersonalDictionaryStore.datePatches(
+                userDirectory: LinuxPaths.rimeUserDir, since: nil)
+        } catch {
+            log("the Rime patches couldn't be dated for the first deployment: \(error.localizedDescription)")
+        }
         lock.lock()
         started = true
         deployedSince = Date()
